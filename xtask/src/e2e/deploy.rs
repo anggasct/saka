@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -27,6 +27,7 @@ const BREAK_DESCRIPTION: &str = "Create the file `cli/E2E_BREAK` with the Write 
 const BREAK_AC: &str = "`cli/E2E_BREAK` exists and holds one line.";
 const REVERT_REASON: &str = "the break marker fails the deploy verification";
 const VERIFIED_CHECKS: usize = 2;
+const MAX_REQUEST_BYTES: usize = 8192;
 const ACCEPT_LIMIT: Duration = Duration::from_secs(2);
 const SERVE_PAUSE: Duration = Duration::from_millis(25);
 const TASK_LIMIT: Duration = Duration::from_secs(25 * 60);
@@ -73,6 +74,7 @@ impl Target {
             .with_context(|| format!("connect to the deploy target for {path}"))?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         write!(stream, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
+        stream.flush()?;
         let mut raw = String::new();
         stream.read_to_string(&mut raw)?;
         let (head, body) = raw
@@ -118,23 +120,74 @@ fn serve(listener: &TcpListener, dir: &Path, stop: &AtomicBool) {
     }
 }
 
+fn contains_header_end(bytes: &[u8]) -> bool {
+    bytes.windows(4).any(|window| window == b"\r\n\r\n")
+}
+
+fn read_request(stream: &mut TcpStream, timeout: Duration) -> std::io::Result<Vec<u8>> {
+    let deadline = Instant::now() + timeout;
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 2048];
+    while buffer.len() < MAX_REQUEST_BYTES {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(std::io::Error::new(
+                ErrorKind::TimedOut,
+                "deploy target request header timed out",
+            ));
+        }
+        stream.set_read_timeout(Some(remaining))?;
+        let cap = MAX_REQUEST_BYTES
+            .saturating_sub(buffer.len())
+            .min(chunk.len());
+        let Some(slice) = chunk.get_mut(..cap) else {
+            break;
+        };
+        match stream.read(slice) {
+            Ok(0) => return Ok(buffer),
+            Ok(n) => {
+                if let Some(bytes) = slice.get(..n) {
+                    buffer.extend_from_slice(bytes);
+                }
+                if contains_header_end(&buffer) {
+                    return Ok(buffer);
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return Err(std::io::Error::new(
+                    ErrorKind::TimedOut,
+                    "deploy target request header timed out",
+                ));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        ErrorKind::InvalidData,
+        "deploy target request header exceeded limit",
+    ))
+}
+
 fn answer(mut stream: TcpStream, dir: &Path) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(ACCEPT_LIMIT))?;
-    let mut buffer = [0u8; 2048];
-    let read = stream.read(&mut buffer)?;
-    let request = String::from_utf8_lossy(buffer.get(..read).unwrap_or_default());
+    stream.set_write_timeout(Some(ACCEPT_LIMIT))?;
+    let raw = read_request(&mut stream, ACCEPT_LIMIT)?;
+    let request = String::from_utf8_lossy(&raw);
     let mut line = request
         .lines()
         .next()
         .unwrap_or_default()
         .split_whitespace();
     let (status, reason, body) = route(line.next(), line.next(), dir);
-    write!(
-        stream,
+    let response = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
-    )
+    );
+    stream.write_all(response.as_bytes())?;
+    stream.flush()?;
+    let _ = stream.shutdown(Shutdown::Write);
+    Ok(())
 }
 
 fn route(method: Option<&str>, path: Option<&str>, dir: &Path) -> (u16, &'static str, String) {
@@ -619,14 +672,132 @@ mod tests {
     fn the_target_has_no_version_until_a_deploy_writes_one_and_is_always_healthy() {
         let (_root, target) = started();
         assert_eq!(
-            target.get("/health").unwrap_or_default(),
+            target
+                .get("/health")
+                .unwrap_or_else(|e| panic!("target request failed: {e:#}")),
             (200, "ok".into())
         );
-        assert_eq!(target.get("/version").unwrap_or_default().0, 404);
+        assert_eq!(
+            target
+                .get("/version")
+                .unwrap_or_else(|e| panic!("target request failed: {e:#}"))
+                .0,
+            404
+        );
         assert!(target.version().is_err());
         std::fs::write(target.dir().join("sha"), "abc123").unwrap_or_else(|e| panic!("write: {e}"));
-        assert_eq!(target.version().unwrap_or_default(), "abc123");
-        assert_eq!(target.get("/other").unwrap_or_default().0, 404);
+        assert_eq!(
+            target
+                .version()
+                .unwrap_or_else(|e| panic!("target request failed: {e:#}")),
+            "abc123"
+        );
+        assert_eq!(
+            target
+                .get("/other")
+                .unwrap_or_else(|e| panic!("target request failed: {e:#}"))
+                .0,
+            404
+        );
+    }
+
+    fn tcp_pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind: {e}"));
+        let addr = listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("local addr: {e}"));
+        let client = TcpStream::connect(addr).unwrap_or_else(|e| panic!("connect: {e}"));
+        let (server, _) = listener.accept().unwrap_or_else(|e| panic!("accept: {e}"));
+        (client, server)
+    }
+
+    #[test]
+    fn the_target_answers_a_request_split_across_multiple_tcp_segments() {
+        let (_root, target) = started();
+        let mut stream = TcpStream::connect(("127.0.0.1", target.port()))
+            .unwrap_or_else(|e| panic!("connect: {e}"));
+        stream
+            .set_nodelay(true)
+            .unwrap_or_else(|e| panic!("nodelay: {e}"));
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap_or_else(|e| panic!("read timeout: {e}"));
+
+        for segment in ["GET /health HTTP/1.0\r\n", "Host: localhost\r\n\r", "\n"] {
+            stream
+                .write_all(segment.as_bytes())
+                .unwrap_or_else(|e| panic!("write segment: {e}"));
+            stream
+                .flush()
+                .unwrap_or_else(|e| panic!("flush segment: {e}"));
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        let mut raw = String::new();
+        stream
+            .read_to_string(&mut raw)
+            .unwrap_or_else(|e| panic!("read reply: {e}"));
+        let (head, body) = raw
+            .split_once("\r\n\r\n")
+            .unwrap_or_else(|| panic!("malformed reply: {raw:?}"));
+        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "head: {head:?}");
+        assert_eq!(body, "ok");
+    }
+
+    #[test]
+    fn a_request_header_ending_at_eof_is_answered_cleanly() {
+        let (_root, target) = started();
+        let mut stream = TcpStream::connect(("127.0.0.1", target.port()))
+            .unwrap_or_else(|e| panic!("connect: {e}"));
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap_or_else(|e| panic!("read timeout: {e}"));
+        stream
+            .write_all(b"GET /health HTTP/1.0\r\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        stream.flush().unwrap_or_else(|e| panic!("flush: {e}"));
+        stream
+            .shutdown(Shutdown::Write)
+            .unwrap_or_else(|e| panic!("shutdown: {e}"));
+
+        let mut raw = String::new();
+        stream
+            .read_to_string(&mut raw)
+            .unwrap_or_else(|e| panic!("read reply: {e}"));
+        let (head, body) = raw
+            .split_once("\r\n\r\n")
+            .unwrap_or_else(|| panic!("malformed reply: {raw:?}"));
+        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "head: {head:?}");
+        assert_eq!(body, "ok");
+    }
+
+    #[test]
+    fn a_request_header_larger_than_the_limit_is_rejected() {
+        let (mut client, mut server) = tcp_pair();
+        let oversized = vec![b'a'; MAX_REQUEST_BYTES + 1024];
+        client
+            .write_all(&oversized)
+            .unwrap_or_else(|e| panic!("write oversized: {e}"));
+        client.flush().unwrap_or_else(|e| panic!("flush: {e}"));
+
+        let err = read_request(&mut server, Duration::from_secs(2))
+            .err()
+            .unwrap_or_else(|| panic!("expected oversized header to fail"));
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_stalled_request_header_times_out() {
+        let (mut client, mut server) = tcp_pair();
+        client
+            .write_all(b"GET /health HTTP/1.0\r\n")
+            .unwrap_or_else(|e| panic!("write partial: {e}"));
+        client.flush().unwrap_or_else(|e| panic!("flush: {e}"));
+
+        let err = read_request(&mut server, Duration::from_millis(50))
+            .err()
+            .unwrap_or_else(|| panic!("expected stalled header to time out"));
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
     }
 
     #[test]
