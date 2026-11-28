@@ -168,6 +168,8 @@ fn the_fake_records_a_review_for_a_known_change_and_refuses_an_unknown_one() {
         head_sha: "a".repeat(40),
         event,
         body: "ok".into(),
+        comments: Vec::new(),
+        fallback_body: None,
     };
     let posted = sim
         .block_on(sim.world.post_review(&post(n, ReviewEvent::Approve)))

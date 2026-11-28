@@ -1228,6 +1228,7 @@ mod capability_tests {
         merge_queue: false,
         update_branch: false,
         user_authorship: false,
+        inline_review_comments: false,
         change_head_ref: "refs/pull/{number}/head",
         diagnostics: None,
     };

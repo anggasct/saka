@@ -41,6 +41,7 @@ pub const CAPABILITIES: ScmCapabilities = ScmCapabilities {
     merge_queue: true,
     update_branch: true,
     user_authorship: true,
+    inline_review_comments: true,
     change_head_ref: "refs/pull/{number}/head",
     diagnostics: Some(requirements::APP),
 };
@@ -591,8 +592,29 @@ impl Scm for GitHub {
             ReviewEvent::RequestChanges => "REQUEST_CHANGES",
             ReviewEvent::Comment => "COMMENT",
         };
-        let body = json!({ "commit_id": post.head_sha, "body": post.body, "event": event });
         let number = post.number.to_string();
+        let body = if post.comments.is_empty() {
+            json!({ "commit_id": post.head_sha, "body": post.body, "event": event })
+        } else {
+            let comments: Vec<Value> = post
+                .comments
+                .iter()
+                .map(|c| {
+                    json!({
+                        "path": c.path,
+                        "line": c.line,
+                        "side": "RIGHT",
+                        "body": c.body,
+                    })
+                })
+                .collect();
+            json!({
+                "commit_id": post.head_sha,
+                "body": post.body,
+                "event": event,
+                "comments": comments,
+            })
+        };
         let reply = self
             .repo_call(
                 &post.repo.full_name,
@@ -601,17 +623,40 @@ impl Scm for GitHub {
                 Some(&body),
             )
             .await?;
-        match reply.status {
+        let final_reply =
+            if reply.status == StatusCode::UNPROCESSABLE_ENTITY && !post.comments.is_empty() {
+                tracing::warn!(
+                    repo = %post.repo.full_name,
+                    number = post.number,
+                    inline_count = post.comments.len(),
+                    "review.inline_fallback"
+                );
+                let fallback = json!({
+                    "commit_id": post.head_sha,
+                    "body": post.fallback_body_or_combined(),
+                    "event": event,
+                });
+                self.repo_call(
+                    &post.repo.full_name,
+                    Method::POST,
+                    &["pulls", &number, "reviews"],
+                    Some(&fallback),
+                )
+                .await?
+            } else {
+                reply
+            };
+        match final_reply.status {
             s if s.is_success() => Ok(PostedReview {
-                url: reply.body["html_url"].as_str().map(String::from),
+                url: final_reply.body["html_url"].as_str().map(String::from),
             }),
             StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY => {
                 Err(PortError::permanent(
                     "review_refused",
-                    json!({ "status": reply.status.as_u16() }),
+                    json!({ "status": final_reply.status.as_u16() }),
                 ))
             }
-            _ => Err(self.app.unexpected("post_review", &reply)),
+            _ => Err(self.app.unexpected("post_review", &final_reply)),
         }
     }
 

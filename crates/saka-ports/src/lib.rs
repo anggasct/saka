@@ -54,12 +54,13 @@ pub use intake::{
 pub use regressions::{RegressionRefusal, Regressions, Requested};
 pub use scm::{
     ChangeCredential, ChangeOpening, ChangeSignal, ChangeSnapshot, ChangeSummary, DeviceCode,
-    DevicePoll, EnqueueOutcome, IdentityLookup, MAX_CHANGE_FILES, MAX_CHANGE_TEXT_BYTES,
-    MAX_OPEN_CHANGES, MAX_REVIEW_BODY_CHARS, MAX_SIGNALS, MAX_WEBHOOK_TARGETS, MergeOutcome,
-    MergeRequest, OpenChangeRequest, OpenedChange, PostedReview, PushOutcome, PushRequest,
-    RepoAccess, RepoInfo, RepoRef, RerunOutcome, ReviewPost, Scm, ScmCapabilities, SignalKind,
-    StatusReport, StatusState, TokenRefresh, UpdateOutcome, UserTokens, WebhookDelivery,
-    WebhookSignature, WebhookTarget, check_comment_body, check_sha, clip_text, unique_paths,
+    DevicePoll, EnqueueOutcome, IdentityLookup, InlineComment, MAX_CHANGE_FILES,
+    MAX_CHANGE_TEXT_BYTES, MAX_INLINE_COMMENT_CHARS, MAX_INLINE_COMMENTS, MAX_OPEN_CHANGES,
+    MAX_REVIEW_BODY_CHARS, MAX_SIGNALS, MAX_WEBHOOK_TARGETS, MergeOutcome, MergeRequest,
+    OpenChangeRequest, OpenedChange, PostedReview, PushOutcome, PushRequest, RepoAccess, RepoInfo,
+    RepoRef, RerunOutcome, ReviewPost, Scm, ScmCapabilities, SignalKind, StatusReport, StatusState,
+    TokenRefresh, UpdateOutcome, UserTokens, WebhookDelivery, WebhookSignature, WebhookTarget,
+    append_inline_fallback, check_comment_body, check_sha, clip_text, unique_paths,
 };
 pub use secret::{Sealed, SecretStore};
 pub use signal::{

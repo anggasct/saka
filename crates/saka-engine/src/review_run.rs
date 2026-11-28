@@ -3,7 +3,9 @@ use saka_core::model::Task;
 use saka_core::review;
 use saka_core::task::TaskInput;
 use saka_core::vocab::{ReviewEvent, ReviewOutcome, Stage, StagePhase, WorkItemOrigin};
-use saka_ports::{Checkout, PortError, PortResult, PrepareRequest, ReviewPost, clip_text};
+use saka_ports::{
+    Checkout, InlineComment, PortError, PortResult, PrepareRequest, ReviewPost, clip_text,
+};
 use saka_spec::SpecModel;
 use saka_store::read;
 use serde_json::{Value, json};
@@ -89,21 +91,92 @@ impl Engine {
             ReviewOutcome::Approved => ReviewEvent::Approve,
             ReviewOutcome::ChangesRequested => ReviewEvent::RequestChanges,
         };
+        let repo = self.repo_ref_of(task.item.repo_id)?;
+        let redactor = self.project_redactor(task.item.project_id)?;
         let verdict = review::Verdict {
             outcome: review.outcome,
-            summary: review.summary.clone(),
-            findings: review.findings.clone(),
-            questions: review.questions.clone(),
+            summary: redactor.text(&review.summary).into_owned(),
+            findings: review
+                .findings
+                .iter()
+                .map(|f| review::Finding {
+                    path: f.path.clone(),
+                    line: f.line,
+                    severity: f.severity,
+                    body: redactor.text(&f.body).into_owned(),
+                })
+                .collect(),
+            questions: review
+                .questions
+                .iter()
+                .map(|q| redactor.text(q).into_owned())
+                .collect(),
+        };
+        let full_body = review::render_body(&review.head_sha, &verdict, review.basis);
+        let supports_inline = self
+            .ports
+            .scm
+            .capabilities(&repo.integration_id)
+            .is_some_and(|c| c.inline_review_comments);
+        let (body, comments, fallback_body) = if supports_inline && !verdict.findings.is_empty() {
+            match self
+                .ports
+                .env
+                .change_diff(&repo, &cr.base_branch, &review.head_sha, DIFF_MAX_BYTES)
+                .await
+            {
+                Ok(diff) => {
+                    let partitioned = review::partition_findings(
+                        &diff.text,
+                        &verdict.findings,
+                        review::MAX_INLINE_COMMENTS,
+                    );
+                    if partitioned.inline.is_empty() {
+                        (full_body, Vec::new(), None)
+                    } else {
+                        let comments: Vec<InlineComment> = partitioned
+                            .inline
+                            .iter()
+                            .map(|item| InlineComment {
+                                path: item.path.clone(),
+                                line: item.line,
+                                old_line: item.old_line,
+                                body: review::render_inline_body(&item.finding, &redactor),
+                            })
+                            .collect();
+                        let summary_body = review::render_body_with_inline_summary(
+                            &review.head_sha,
+                            &verdict,
+                            review.basis,
+                            &partitioned.summary_only,
+                            comments.len(),
+                        );
+                        (summary_body, comments, Some(full_body))
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        work_item_id = %task.item.id,
+                        error = %err.code,
+                        "review.inline_diff_unavailable"
+                    );
+                    (full_body, Vec::new(), None)
+                }
+            }
+        } else {
+            (full_body, Vec::new(), None)
         };
         let posted = self
             .ports
             .scm
             .post_review(&ReviewPost {
-                repo: self.repo_ref_of(task.item.repo_id)?,
+                repo,
                 number: cr.number,
                 head_sha: review.head_sha.clone(),
                 event,
-                body: review::render_body(&review.head_sha, &verdict, review.basis),
+                body,
+                comments,
+                fallback_body,
             })
             .await?;
         Ok(Effect::Fact(TaskInput::ReviewPosted {

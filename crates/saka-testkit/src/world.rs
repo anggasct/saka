@@ -3397,6 +3397,7 @@ pub const FAKE_CAPABILITIES: ScmCapabilities = ScmCapabilities {
     merge_queue: false,
     update_branch: true,
     user_authorship: true,
+    inline_review_comments: true,
     change_head_ref: "refs/pull/{number}/head",
     diagnostics: Some(ScmDiagnostics::App(FAKE_APP_REQUIREMENTS)),
 };

@@ -872,6 +872,8 @@ async fn an_approval_the_host_refuses_after_the_note_is_a_permanent_refusal() {
         head_sha: HEAD.into(),
         event: saka_core::vocab::ReviewEvent::Approve,
         body: "Looks right".into(),
+        comments: Vec::new(),
+        fallback_body: None,
     };
     let err = w.gl.post_review(&post).await.unwrap_err();
     assert_eq!(err.code, "review_refused");
@@ -924,4 +926,261 @@ async fn updating_a_branch_is_unsupported_and_sends_nothing() {
     assert_eq!(code(&err), ("scm_capability_unsupported", false));
     assert_eq!(err.params["capability"], "update_branch");
     assert!(w.server.received_requests().await.unwrap().is_empty());
+}
+
+struct CaptureEvents {
+    messages: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+struct MessageVisitor(Option<String>);
+
+impl tracing::field::Visit for MessageVisitor {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = Some(format!("{value:?}"));
+        }
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.0 = Some(value.to_string());
+        }
+    }
+}
+
+impl tracing::Subscriber for CaptureEvents {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut visitor = MessageVisitor(None);
+        event.record(&mut visitor);
+        if let Some(msg) = visitor.0 {
+            self.messages.lock().unwrap().push(msg);
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn partial_discussion_rejection_merges_skipped_finding_into_note_and_logs() {
+    let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let subscriber = CaptureEvents {
+        messages: messages.clone(),
+    };
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let w = GitLabWorld::new().await;
+    let base = "/projects/acme%2Fapp/merge_requests/14";
+    let base_sha = "1111111111111111111111111111111111111111";
+    let start_sha = "2222222222222222222222222222222222222222";
+    serve(
+        &w,
+        "GET",
+        base,
+        200,
+        json!({
+            "iid": 14,
+            "state": "opened",
+            "sha": HEAD,
+            "diff_refs": {
+                "base_sha": base_sha,
+                "start_sha": start_sha,
+                "head_sha": HEAD,
+            },
+        }),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/discussions").as_str()))
+        .and(body_json(json!({
+            "body": "**major** - accepted inline",
+            "position": {
+                "base_sha": base_sha,
+                "start_sha": start_sha,
+                "head_sha": HEAD,
+                "position_type": "text",
+                "new_path": "src/a.rs",
+                "new_line": 10,
+            },
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "ok-1" })))
+        .expect(1)
+        .mount(&w.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/discussions").as_str()))
+        .and(body_json(json!({
+            "body": "**minor** - rejected context",
+            "position": {
+                "base_sha": base_sha,
+                "start_sha": start_sha,
+                "head_sha": HEAD,
+                "position_type": "text",
+                "new_path": "src/a.rs",
+                "new_line": 20,
+                "old_path": "src/a.rs",
+                "old_line": 19,
+            },
+        })))
+        .respond_with(
+            ResponseTemplate::new(422).set_body_json(json!({ "message": "invalid line" })),
+        )
+        .expect(1)
+        .mount(&w.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/notes").as_str()))
+        .and(wiremock::matchers::body_string_contains("Summary header"))
+        .and(wiremock::matchers::body_string_contains(
+            "`src/a.rs:20` - **minor** - rejected context",
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": 99 })))
+        .expect(1)
+        .mount(&w.server)
+        .await;
+    serve(&w, "POST", &format!("{base}/unapprove"), 404, json!({})).await;
+
+    let post = ReviewPost {
+        repo: w.repo.clone(),
+        number: 14,
+        head_sha: HEAD.into(),
+        event: saka_core::vocab::ReviewEvent::RequestChanges,
+        body: "Summary header".into(),
+        comments: vec![
+            saka_ports::InlineComment {
+                path: "src/a.rs".into(),
+                line: 10,
+                old_line: None,
+                body: "**major** - accepted inline".into(),
+            },
+            saka_ports::InlineComment {
+                path: "src/a.rs".into(),
+                line: 20,
+                old_line: Some(19),
+                body: "**minor** - rejected context".into(),
+            },
+        ],
+        fallback_body: Some("Full fallback".into()),
+    };
+    w.gl.post_review(&post).await.unwrap();
+
+    let recorded = messages.lock().unwrap();
+    assert!(
+        recorded.iter().any(|m| m == "review.inline_skipped"),
+        "{recorded:?}"
+    );
+}
+
+#[tokio::test]
+async fn missing_diff_refs_skips_discussions_and_posts_fallback_note() {
+    let w = GitLabWorld::new().await;
+    let base = "/projects/acme%2Fapp/merge_requests/15";
+    serve(
+        &w,
+        "GET",
+        base,
+        200,
+        json!({
+            "iid": 15,
+            "state": "opened",
+            "sha": HEAD,
+            "diff_refs": null,
+        }),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/discussions").as_str()))
+        .respond_with(ResponseTemplate::new(201))
+        .expect(0)
+        .mount(&w.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/notes").as_str()))
+        .and(body_json(json!({ "body": "Complete fallback body" })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": 100 })))
+        .expect(1)
+        .mount(&w.server)
+        .await;
+
+    let post = ReviewPost {
+        repo: w.repo.clone(),
+        number: 15,
+        head_sha: HEAD.into(),
+        event: saka_core::vocab::ReviewEvent::Comment,
+        body: "Short body".into(),
+        comments: vec![saka_ports::InlineComment {
+            path: "src/a.rs".into(),
+            line: 5,
+            old_line: None,
+            body: "**major** - bug".into(),
+        }],
+        fallback_body: Some("Complete fallback body".into()),
+    };
+    w.gl.post_review(&post).await.unwrap();
+}
+
+#[tokio::test]
+async fn mismatched_diff_refs_head_skips_discussions_and_posts_fallback_note() {
+    let w = GitLabWorld::new().await;
+    let base = "/projects/acme%2Fapp/merge_requests/16";
+    let moved_head = "9999999999999999999999999999999999999999";
+    serve(
+        &w,
+        "GET",
+        base,
+        200,
+        json!({
+            "iid": 16,
+            "state": "opened",
+            "sha": moved_head,
+            "diff_refs": {
+                "base_sha": "1111111111111111111111111111111111111111",
+                "start_sha": "2222222222222222222222222222222222222222",
+                "head_sha": moved_head,
+            },
+        }),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/discussions").as_str()))
+        .respond_with(ResponseTemplate::new(201))
+        .expect(0)
+        .mount(&w.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/notes").as_str()))
+        .and(body_json(json!({ "body": "Complete fallback body" })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": 101 })))
+        .expect(1)
+        .mount(&w.server)
+        .await;
+
+    let post = ReviewPost {
+        repo: w.repo.clone(),
+        number: 16,
+        head_sha: HEAD.into(),
+        event: saka_core::vocab::ReviewEvent::Comment,
+        body: "Short body".into(),
+        comments: vec![saka_ports::InlineComment {
+            path: "src/a.rs".into(),
+            line: 5,
+            old_line: None,
+            body: "**major** - bug".into(),
+        }],
+        fallback_body: Some("Complete fallback body".into()),
+    };
+    w.gl.post_review(&post).await.unwrap();
 }
