@@ -146,6 +146,7 @@ impl World {
                     logs_dir: root.join("data/logs/environments"),
                     path: vec!["/usr/local/bin".into(), "/usr/bin".into(), "/bin".into()],
                 },
+                warm_pool: Default::default(),
             },
             access,
         );

@@ -184,6 +184,7 @@ impl World {
                     logs_dir: root.join("data/logs/environments"),
                     path: vec!["/usr/bin".into(), "/bin".into()],
                 },
+                warm_pool: Default::default(),
             },
             Arc::new(StaticAccess {
                 url: remote.to_string_lossy().into_owned(),

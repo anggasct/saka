@@ -196,6 +196,7 @@ impl World {
                     logs_dir: root.join("data/logs"),
                     path: vec!["/usr/bin".into(), "/bin".into()],
                 },
+                warm_pool: Default::default(),
             },
             Arc::new(LocalRemotes(remotes)),
         );
@@ -205,6 +206,8 @@ impl World {
             go_dl_url: "http://127.0.0.1:9/dl".into(),
             node_dist_url: "http://127.0.0.1:9/dist".into(),
             npm_registry_url: "http://127.0.0.1:9/npm".into(),
+            uv_releases_url: "http://127.0.0.1:9/uv".into(),
+            rustup_dist_url: "http://127.0.0.1:9/rustup".into(),
             timeout: Duration::from_secs(1),
             user_agent: "saka-test".into(),
             platform: Platform::current(),
@@ -364,9 +367,9 @@ async fn repo_toolchains_are_read_from_each_bindings_base_branch_in_a_real_repo(
         [
             row(
                 "infra/core",
-                "warn",
-                "host_toolchain_mismatch",
-                json!({ "tool": "rust", "declared": "1.80.0", "found": "1.99.1" }),
+                "pass",
+                "toolchains_pinned",
+                json!({ "toolchains": [{ "tool": "rust", "version": "1.80.0", "installed": false }] }),
                 None,
             ),
             row(

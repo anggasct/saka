@@ -6,16 +6,16 @@ use std::time::Duration;
 use futures_util::future::{BoxFuture, FutureExt, Shared, join, join_all};
 use futures_util::stream::{self, StreamExt};
 use saka_core::diagnostics::{
-    self as eval, AppRequirements, CheckResult, CredentialStatus, Finding, Fix, HostVersion,
-    MigrationState, RepoGrant, RepoToolchain, Report, ScmDiagnostics, ScopeOverlap, SourceFailure,
-    Subject, TokenRequirements, ToolchainDrift,
+    self as eval, AppRequirements, CheckResult, CredentialStatus, Finding, Fix, MigrationState,
+    RepoGrant, RepoToolchain, Report, ScmDiagnostics, ScopeOverlap, SourceFailure, Subject,
+    TokenRequirements, ToolchainDrift,
 };
 use saka_core::ids::{ProjectId, RepoId};
 use saka_core::model::{Project, ProjectRepo, Repo};
 use saka_core::time::Timestamp;
 use saka_core::vocab::{
-    AuthorizationFailure, AuthorizationState, CheckId, DiagnosticStatus, HostTool, ReportMode,
-    SubjectKind, Tool,
+    AuthorizationFailure, AuthorizationState, CheckId, DiagnosticStatus, ReportMode, SubjectKind,
+    Tool,
 };
 use saka_ports::{Agents, PortError, PortResult, ReleaseIndex, RepoRef, Supervisor, Toolchains};
 use saka_store::authorship as authorship_rows;
@@ -25,9 +25,7 @@ use serde_json::json;
 use tokio::time::Instant;
 
 use crate::recipe::RECIPE_PATH;
-use crate::versions::{
-    self, FileUse, Proposal, ProposalAction, RepoFiles, VersionStatus, VersionTool,
-};
+use crate::versions::{self, FileUse, Proposal, ProposalAction, RepoFiles, VersionStatus};
 use crate::views::scope_warnings;
 use crate::{Engine, EngineError, Integration, OPERATOR, Result};
 
@@ -331,14 +329,6 @@ fn proposal_fix(p: &Proposal) -> Option<Fix> {
     }
 }
 
-fn host_tool(tool: VersionTool) -> Option<HostTool> {
-    match tool {
-        VersionTool::Rust => Some(HostTool::Rust),
-        VersionTool::Python => Some(HostTool::Python),
-        VersionTool::Go | VersionTool::Node | VersionTool::Pnpm => None,
-    }
-}
-
 fn ignorable(e: &PortError) -> bool {
     matches!(
         e.code.as_str(),
@@ -399,8 +389,8 @@ impl Engine {
                 });
                 continue;
             };
-            let (cached, host) = match (t.tool.provisioned(), host_tool(t.tool)) {
-                (Some(tool), _) => {
+            let cached = match t.tool.provisioned() {
+                Some(tool) => {
                     if cache.is_none() {
                         cache = Some(match self.ports.toolchains.cache().await {
                             Ok(c) => c.installed,
@@ -411,16 +401,9 @@ impl Engine {
                         .iter()
                         .flatten()
                         .any(|i| i.tool == tool && i.version == version);
-                    (Some(installed), None)
+                    Some(installed)
                 }
-                (None, Some(host)) => {
-                    let found = match self.ports.toolchains.host_version(host).await {
-                        Ok(Some(v)) => HostVersion::Found(v),
-                        Ok(None) | Err(_) => HostVersion::Missing,
-                    };
-                    (None, Some(found))
-                }
-                (None, None) => (None, None),
+                None => None,
             };
             tools.push(RepoToolchain {
                 tool: t.tool.as_str().into(),
@@ -438,7 +421,7 @@ impl Engine {
                     })
                     .collect(),
                 cached,
-                host,
+                host: None,
                 proposal: None,
             });
         }

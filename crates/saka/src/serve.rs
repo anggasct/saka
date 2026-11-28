@@ -20,7 +20,8 @@ use saka_docs::GitDocs;
 use saka_engine::{DiagnosticLimits, Engine, EngineConfig, EnvConfig, Integration, Ports};
 use saka_env::{
     AeadSecrets, Git, GitRepos, HttpReleaseIndex, Platform, RecipeRunner, ReleaseIndexConfig,
-    ReposConfig, SystemdSupervisor, ToolchainConfig, ToolchainInstaller, runtime_dir,
+    ReposConfig, SystemdSupervisor, ToolchainConfig, ToolchainInstaller, WarmPoolConfig,
+    runtime_dir,
 };
 use saka_ports::BestEffort;
 use saka_ports::{
@@ -627,6 +628,8 @@ pub fn toolchain_config(cfg: &Config) -> ToolchainConfig {
         go_dl_url: cfg.toolchain.go_dl_url.clone(),
         node_dist_url: cfg.toolchain.node_dist_url.clone(),
         npm_registry_url: cfg.toolchain.npm_registry_url.clone(),
+        uv_releases_url: cfg.toolchain.uv_releases_url.clone(),
+        rustup_dist_url: cfg.toolchain.rustup_dist_url.clone(),
         timeout: Duration::from_secs(cfg.toolchain.download_timeout_secs),
         user_agent: format!("saka/{VERSION}"),
         platform: Platform::current(),
@@ -639,6 +642,8 @@ pub fn release_index_config(cfg: &Config) -> ReleaseIndexConfig {
         go_dl_url: cfg.toolchain.go_dl_url.clone(),
         node_dist_url: cfg.toolchain.node_dist_url.clone(),
         npm_registry_url: cfg.toolchain.npm_registry_url.clone(),
+        uv_releases_url: cfg.toolchain.uv_releases_url.clone(),
+        rustup_dist_url: cfg.toolchain.rustup_dist_url.clone(),
         user_agent: format!("saka/{VERSION}"),
     }
 }
@@ -978,6 +983,10 @@ async fn run(
                 logs_dir: data_dir.join("logs").join("environments"),
                 path: config::paths_of(&cfg.agent.path),
             },
+            warm_pool: WarmPoolConfig::from_gb(
+                cfg.env.warm_pool_per_repo,
+                cfg.env.warm_pool_min_free_gb,
+            ),
         },
         Arc::new(AccessRouter(
             clients

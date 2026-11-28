@@ -3,7 +3,7 @@ mod paths;
 mod revert;
 mod steps;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -15,7 +15,8 @@ use saka_core::ids::{EnvironmentId, RepoId};
 use saka_core::policy::RequestPath;
 use saka_ports::{
     Blob, CommitFiles, CommitPush, EntryKind, EnvRef, GitAccess, PortError, PortResult, PushCommit,
-    PushOutcome, PushRequest, RepoRef, Repos, Supervisor, TreeEntry, UnitLimits, WorktreeState,
+    PushOutcome, PushRequest, RepoRef, Repos, Supervisor, TreeEntry, UnitLimits,
+    WorktreePoolMetrics, WorktreeState,
 };
 use serde_json::json;
 use steps::{AsyncStep, Fetch, FetchRef, Push, PushOne, Step};
@@ -35,12 +36,39 @@ const RECIPE_PATH: &str = ".saka/environment.toml";
 const RECIPE_MAX_BYTES: usize = 64 * 1024;
 const REPO_FILE_MAX_BYTES: usize = 256 * 1024;
 
+pub const DEFAULT_WARM_POOL_PER_REPO: usize = 2;
+pub const DEFAULT_WARM_POOL_MIN_FREE_GB: u64 = 5;
+const GIB: u64 = 1024 * 1024 * 1024;
+const WARM_DIR: &str = ".warm";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WarmPoolConfig {
+    pub per_repo: usize,
+    pub min_free_bytes: u64,
+}
+
+impl Default for WarmPoolConfig {
+    fn default() -> WarmPoolConfig {
+        WarmPoolConfig::from_gb(DEFAULT_WARM_POOL_PER_REPO, DEFAULT_WARM_POOL_MIN_FREE_GB)
+    }
+}
+
+impl WarmPoolConfig {
+    pub fn from_gb(per_repo: usize, min_free_gb: u64) -> WarmPoolConfig {
+        WarmPoolConfig {
+            per_repo,
+            min_free_bytes: min_free_gb.saturating_mul(GIB),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ReposConfig {
     pub repos_dir: PathBuf,
     pub envs_dir: PathBuf,
     pub git: Git,
     pub recipe: RecipeRunner,
+    pub warm_pool: WarmPoolConfig,
 }
 
 #[derive(Clone)]
@@ -72,6 +100,15 @@ fn recipe_env(env: &EnvRef, path: &[String]) -> std::collections::BTreeMap<Strin
     );
     vars.insert("LANG".into(), "C.UTF-8".into());
     vars.insert("TERM".into(), "dumb".into());
+    if vars.contains_key("CARGO_HOME") && !vars.contains_key("CARGO_TARGET_DIR") {
+        vars.insert(
+            "CARGO_TARGET_DIR".into(),
+            Path::new(&env.worktree_path)
+                .join("target")
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
     vars
 }
 
@@ -93,10 +130,17 @@ fn write_log(path: &Path, text: &str, truncated: bool) -> std::io::Result<()> {
     file.write_all(text.as_bytes())
 }
 
+#[derive(Default)]
+struct PoolCounters {
+    hits: BTreeMap<String, u64>,
+    misses: BTreeMap<(String, String), u64>,
+}
+
 pub struct GitRepos {
     cfg: ReposConfig,
     access: Arc<dyn GitAccess>,
     locks: Mutex<HashMap<RepoId, Arc<tokio::sync::Mutex<()>>>>,
+    pool_counters: Mutex<PoolCounters>,
 }
 
 fn io(op: &str, e: &std::io::Error) -> PortError {
@@ -260,7 +304,46 @@ impl GitRepos {
             cfg,
             access,
             locks: Mutex::new(HashMap::new()),
+            pool_counters: Mutex::new(PoolCounters::default()),
         }
+    }
+
+    pub fn pool_metrics(&self) -> WorktreePoolMetrics {
+        let counters = self
+            .pool_counters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        WorktreePoolMetrics {
+            hits: counters
+                .hits
+                .iter()
+                .map(|(repo, n)| (repo.clone(), *n))
+                .collect(),
+            misses: counters
+                .misses
+                .iter()
+                .map(|((repo, reason), n)| (repo.clone(), reason.clone(), *n))
+                .collect(),
+        }
+    }
+
+    fn record_pool_hit(&self, repo: &str) {
+        let mut counters = self
+            .pool_counters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *counters.hits.entry(repo.to_string()).or_default() += 1;
+    }
+
+    fn record_pool_miss(&self, repo: &str, reason: &str) {
+        let mut counters = self
+            .pool_counters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *counters
+            .misses
+            .entry((repo.to_string(), reason.to_string()))
+            .or_default() += 1;
     }
 
     pub fn mirror_path(&self, repo: RepoId) -> PathBuf {

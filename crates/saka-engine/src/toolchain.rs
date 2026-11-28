@@ -3,7 +3,16 @@ use std::collections::BTreeMap;
 use saka_core::vocab::Tool;
 use serde_json::{Value, json};
 
-pub const FILES: [&str; 4] = ["go.mod", "package.json", ".node-version", ".nvmrc"];
+pub const FILES: [&str; 8] = [
+    "go.mod",
+    "package.json",
+    ".node-version",
+    ".nvmrc",
+    "rust-toolchain.toml",
+    "rust-toolchain",
+    ".python-version",
+    "pyproject.toml",
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Files {
@@ -11,6 +20,10 @@ pub struct Files {
     pub package_json: Option<String>,
     pub node_version: Option<String>,
     pub nvmrc: Option<String>,
+    pub rust_toolchain_toml: Option<String>,
+    pub rust_toolchain: Option<String>,
+    pub python_version: Option<String>,
+    pub pyproject_toml: Option<String>,
 }
 
 impl Files {
@@ -20,6 +33,10 @@ impl Files {
             "package.json" => self.package_json = text,
             ".node-version" => self.node_version = text,
             ".nvmrc" => self.nvmrc = text,
+            "rust-toolchain.toml" => self.rust_toolchain_toml = text,
+            "rust-toolchain" => self.rust_toolchain = text,
+            ".python-version" => self.python_version = text,
+            "pyproject.toml" => self.pyproject_toml = text,
             _ => {}
         }
     }
@@ -71,8 +88,49 @@ pub fn exact_version(tool: Tool, raw: &str) -> Option<String> {
         Tool::Node => {
             Some(value.strip_prefix('v').unwrap_or(value).to_string()).filter(|v| exact(v))
         }
-        Tool::Pnpm => Some(value.to_string()).filter(|v| exact(v)),
+        Tool::Pnpm | Tool::Rust => Some(value.to_string()).filter(|v| exact(v)),
+        Tool::Python | Tool::Uv => {
+            let stripped = value.strip_prefix("==").unwrap_or(value).trim();
+            Some(stripped.to_string()).filter(|v| exact(v))
+        }
     }
+}
+
+fn rust_channel(text: &str) -> Option<String> {
+    let doc: toml::Table = toml::from_str(text).ok()?;
+    doc.get("toolchain")?
+        .get("channel")?
+        .as_str()
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+}
+
+fn rust_legacy(text: &str) -> Option<String> {
+    rust_channel(text).or_else(|| {
+        text.lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(String::from)
+    })
+}
+
+fn pyproject_requires_python(text: &str) -> Option<String> {
+    let doc: toml::Table = toml::from_str(text).ok()?;
+    doc.get("project")?
+        .get("requires-python")?
+        .as_str()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn pyproject_uv_version(text: &str) -> Option<String> {
+    let doc: toml::Table = toml::from_str(text).ok()?;
+    doc.get("tool")?
+        .get("uv")?
+        .get("required-version")?
+        .as_str()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 fn go_mod(text: &str, directive: &str) -> Option<String> {
@@ -183,6 +241,36 @@ fn candidates(tool: Tool, files: &Files) -> Vec<(&'static str, Option<String>)> 
                 dev_engine("packageManager", "pnpm"),
             ),
         ],
+        Tool::Rust => vec![
+            (
+                "rust_toolchain_toml",
+                files.rust_toolchain_toml.as_deref().and_then(rust_channel),
+            ),
+            (
+                "rust_toolchain_file",
+                files.rust_toolchain.as_deref().and_then(rust_legacy),
+            ),
+        ],
+        Tool::Python => vec![
+            (
+                "python_version_file",
+                files.python_version.as_deref().and_then(version_file),
+            ),
+            (
+                "pyproject_requires_python",
+                files
+                    .pyproject_toml
+                    .as_deref()
+                    .and_then(pyproject_requires_python),
+            ),
+        ],
+        Tool::Uv => vec![(
+            "pyproject_uv_required_version",
+            files
+                .pyproject_toml
+                .as_deref()
+                .and_then(pyproject_uv_version),
+        )],
     }
 }
 
@@ -203,7 +291,14 @@ pub fn detect(
             .or_else(|| declared(tool, files))
             .map(Declared::into_result)
     };
-    let (go, node, pnpm) = (found(Tool::Go), found(Tool::Node), found(Tool::Pnpm));
+    let (go, node, pnpm, rust, uv, python) = (
+        found(Tool::Go),
+        found(Tool::Node),
+        found(Tool::Pnpm),
+        found(Tool::Rust),
+        found(Tool::Uv),
+        found(Tool::Python),
+    );
     if pnpm.is_some() && node.is_none() {
         return Err(Unpinned {
             tool: Tool::Node,
@@ -212,7 +307,14 @@ pub fn detect(
         });
     }
     let mut out = Vec::new();
-    for (tool, found) in [(Tool::Go, go), (Tool::Node, node), (Tool::Pnpm, pnpm)] {
+    for (tool, found) in [
+        (Tool::Go, go),
+        (Tool::Node, node),
+        (Tool::Pnpm, pnpm),
+        (Tool::Rust, rust),
+        (Tool::Uv, uv),
+        (Tool::Python, python),
+    ] {
         if let Some(found) = found {
             out.push((tool, found?));
         }
@@ -231,6 +333,7 @@ mod tests {
             package_json: opt(package_json),
             node_version: opt(node_version),
             nvmrc: opt(nvmrc),
+            ..Files::default()
         }
     }
 
@@ -370,6 +473,143 @@ mod tests {
         assert_eq!(
             unpinned(&recipe, &files("", "", "26.13.0", "")),
             (Tool::Pnpm, "recipe", Some("^12".into()))
+        );
+    }
+}
+
+#[cfg(test)]
+mod detect_tests {
+    use super::*;
+
+    fn set_files(entries: &[(&str, &str)]) -> Files {
+        let mut f = Files::default();
+        for (path, text) in entries {
+            f.set(path, Some((*text).to_string()));
+        }
+        f
+    }
+
+    #[test]
+    fn rust_reads_recipe_then_rust_toolchain_toml_then_legacy_file() {
+        let toml = "[toolchain]\nchannel = \"1.99.1\"\ncomponents = [\"clippy\"]\n";
+        assert_eq!(
+            detect(
+                &BTreeMap::new(),
+                &set_files(&[
+                    ("rust-toolchain.toml", toml),
+                    ("rust-toolchain", "1.80.0\n")
+                ])
+            )
+            .unwrap(),
+            [(Tool::Rust, "1.99.1".into())]
+        );
+        assert_eq!(
+            detect(
+                &BTreeMap::new(),
+                &set_files(&[("rust-toolchain", "1.88.0\n")])
+            )
+            .unwrap(),
+            [(Tool::Rust, "1.88.0".into())]
+        );
+        let recipe = BTreeMap::from([(Tool::Rust, "1.91.0".to_string())]);
+        assert_eq!(
+            detect(&recipe, &set_files(&[("rust-toolchain.toml", toml)])).unwrap(),
+            [(Tool::Rust, "1.91.0".into())]
+        );
+        let err = detect(
+            &BTreeMap::new(),
+            &set_files(&[("rust-toolchain.toml", "[toolchain]\nchannel = \"stable\"\n")]),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (err.tool, err.source, err.value),
+            (Tool::Rust, "rust_toolchain_toml", Some("stable".into()))
+        );
+        let err = detect(
+            &BTreeMap::new(),
+            &set_files(&[("rust-toolchain", "1.88\n")]),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (err.tool, err.source, err.value),
+            (Tool::Rust, "rust_toolchain_file", Some("1.88".into()))
+        );
+    }
+
+    #[test]
+    fn python_and_uv_read_version_files_pyproject_and_recipe_in_deterministic_order() {
+        assert_eq!(
+            detect(
+                &BTreeMap::new(),
+                &set_files(&[
+                    (".python-version", "# pinned\n3.12.7\n"),
+                    (
+                        "pyproject.toml",
+                        "[project]\nrequires-python = \">=3.12\"\n"
+                    ),
+                ])
+            )
+            .unwrap(),
+            [(Tool::Python, "3.12.7".into())]
+        );
+        assert_eq!(
+            detect(
+                &BTreeMap::new(),
+                &set_files(&[(
+                    "pyproject.toml",
+                    "[project]\nrequires-python = \"==3.12.8\"\n[tool.uv]\nrequired-version = \"==0.7.12\"\n",
+                )])
+            )
+            .unwrap(),
+            [
+                (Tool::Uv, "0.7.12".into()),
+                (Tool::Python, "3.12.8".into()),
+            ]
+        );
+        let err = detect(
+            &BTreeMap::new(),
+            &set_files(&[(
+                "pyproject.toml",
+                "[project]\nrequires-python = \">=3.12\"\n",
+            )]),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (err.tool, err.source, err.value),
+            (
+                Tool::Python,
+                "pyproject_requires_python",
+                Some(">=3.12".into())
+            )
+        );
+        let recipe = BTreeMap::from([
+            (Tool::Python, "3.13.2".to_string()),
+            (Tool::Uv, "0.7.12".to_string()),
+            (Tool::Rust, "1.99.1".to_string()),
+        ]);
+        assert_eq!(
+            detect(
+                &recipe,
+                &set_files(&[
+                    ("rust-toolchain.toml", "[toolchain]\nchannel = \"stable\"\n"),
+                    (
+                        "pyproject.toml",
+                        "[project]\nrequires-python = \">=3.12\"\n"
+                    ),
+                ])
+            )
+            .unwrap(),
+            [
+                (Tool::Rust, "1.99.1".into()),
+                (Tool::Uv, "0.7.12".into()),
+                (Tool::Python, "3.13.2".into()),
+            ]
+        );
+        let bad_uv = BTreeMap::from([(Tool::Uv, ">=0.7".to_string())]);
+        let err = detect(&bad_uv, &Files::default()).unwrap_err();
+        assert_eq!(
+            (err.tool, err.source, err.value),
+            (Tool::Uv, "recipe", Some(">=0.7".into()))
         );
     }
 }

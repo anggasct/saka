@@ -3813,6 +3813,20 @@ impl Toolchains for FakeWorld {
                 ),
             ]),
             Tool::Node => BTreeMap::new(),
+            Tool::Rust => BTreeMap::from([
+                (
+                    "RUSTUP_HOME".to_string(),
+                    "/sim/toolchains/rustup".to_string(),
+                ),
+                ("CARGO_HOME".to_string(), "/sim/caches/cargo".to_string()),
+            ]),
+            Tool::Uv => {
+                BTreeMap::from([("UV_CACHE_DIR".to_string(), "/sim/caches/uv".to_string())])
+            }
+            Tool::Python => BTreeMap::from([
+                ("UV_CACHE_DIR".to_string(), "/sim/caches/uv".to_string()),
+                ("PIP_CACHE_DIR".to_string(), "/sim/caches/pip".to_string()),
+            ]),
         };
         Ok(ToolchainUse {
             tool,

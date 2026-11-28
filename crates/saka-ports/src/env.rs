@@ -45,6 +45,12 @@ pub struct PrepareRequest {
     pub base_branch: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WorktreePoolMetrics {
+    pub hits: Vec<(String, u64)>,
+    pub misses: Vec<(String, String, u64)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedEnvironment {
     pub root_path: String,
@@ -393,6 +399,10 @@ pub trait Environments: Send + Sync {
     ) -> PortResult<Vec<WorktreeChange>>;
 
     fn resolve_path(&self, env: &EnvRef, cwd: &str, raw: &str) -> RequestPath;
+
+    fn worktree_pool_metrics(&self) -> WorktreePoolMetrics {
+        WorktreePoolMetrics::default()
+    }
 }
 
 #[cfg(test)]

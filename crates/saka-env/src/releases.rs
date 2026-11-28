@@ -19,6 +19,8 @@ pub struct ReleaseIndexConfig {
     pub go_dl_url: String,
     pub node_dist_url: String,
     pub npm_registry_url: String,
+    pub uv_releases_url: String,
+    pub rustup_dist_url: String,
     pub user_agent: String,
 }
 
@@ -43,6 +45,16 @@ struct NodeRelease {
 #[derive(Deserialize)]
 struct NpmPackument {
     versions: BTreeMap<String, IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct RustStableManifest {
+    pkg: Option<BTreeMap<String, RustStablePkg>>,
+}
+
+#[derive(Deserialize)]
+struct RustStablePkg {
+    version: Option<String>,
 }
 
 fn unavailable(tool: Tool, url: &str, status: Option<u16>, detail: String) -> PortError {
@@ -88,14 +100,46 @@ fn node_releases(body: &[u8]) -> serde_json::Result<Vec<Release>> {
         .collect())
 }
 
-fn pnpm_releases(body: &[u8]) -> serde_json::Result<Vec<Release>> {
-    let packument: NpmPackument = serde_json::from_slice(body)?;
+fn pnpm_releases(body: &[u8]) -> Result<Vec<Release>, String> {
+    let packument: NpmPackument = serde_json::from_slice(body).map_err(|e| e.to_string())?;
     Ok(packument
         .versions
         .into_keys()
         .filter(|v| !v.contains('-'))
         .map(|version| Release { version, lts: None })
         .collect())
+}
+
+fn rust_releases(body: &[u8]) -> Result<Vec<Release>, String> {
+    let text = std::str::from_utf8(body).map_err(|e| e.to_string())?;
+    let manifest: RustStableManifest = toml::from_str(text).map_err(|e| e.to_string())?;
+    let raw = manifest
+        .pkg
+        .and_then(|mut p| p.remove("rust"))
+        .and_then(|r| r.version)
+        .ok_or_else(|| "missing rust version".to_string())?;
+    let version = raw
+        .split_whitespace()
+        .next()
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+        .ok_or_else(|| "invalid rust version".to_string())?
+        .to_string();
+    Ok(vec![Release { version, lts: None }])
+}
+
+fn uv_releases(body: &[u8]) -> Result<Vec<Release>, String> {
+    let text = std::str::from_utf8(body).map_err(|e| e.to_string())?;
+    let token = text
+        .split_whitespace()
+        .next()
+        .ok_or_else(|| "empty uv checksum".to_string())?;
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid uv checksum".to_string());
+    }
+    Ok(vec![Release {
+        version: crate::toolchain::DEFAULT_UV_VERSION.to_string(),
+        lts: None,
+    }])
 }
 
 impl HttpReleaseIndex {
@@ -131,6 +175,8 @@ impl HttpReleaseIndex {
             Tool::Go => &self.cfg.go_dl_url,
             Tool::Node => &self.cfg.node_dist_url,
             Tool::Pnpm => &self.cfg.npm_registry_url,
+            Tool::Rust => &self.cfg.rustup_dist_url,
+            Tool::Python | Tool::Uv => &self.cfg.uv_releases_url,
         }
     }
 
@@ -145,6 +191,17 @@ impl HttpReleaseIndex {
                 .http
                 .get(join(&self.cfg.npm_registry_url, "pnpm"))
                 .header(reqwest::header::ACCEPT, NPM_ABBREVIATED),
+            Tool::Rust => self.http.get(join(
+                &self.cfg.rustup_dist_url,
+                "dist/channel-rust-stable.toml",
+            )),
+            Tool::Python | Tool::Uv => self.http.get(join(
+                &self.cfg.uv_releases_url,
+                &format!(
+                    "{}/uv-x86_64-unknown-linux-gnu.tar.gz.sha256",
+                    crate::toolchain::DEFAULT_UV_VERSION
+                ),
+            )),
         };
         let mut response = request
             .send()
@@ -178,11 +235,14 @@ impl ReleaseIndex for HttpReleaseIndex {
         }
         let body = self.fetch(tool).await?;
         let releases = match tool {
-            Tool::Go => go_releases(&body),
-            Tool::Node => node_releases(&body),
+            Tool::Go => go_releases(&body).map_err(|e| e.to_string()),
+            Tool::Node => node_releases(&body).map_err(|e| e.to_string()),
             Tool::Pnpm => pnpm_releases(&body),
+            Tool::Rust => rust_releases(&body),
+            Tool::Uv => uv_releases(&body),
+            Tool::Python => uv_releases(&body).map(|_| Vec::new()),
         }
-        .map_err(|e| unavailable(tool, self.base(tool), None, e.to_string()))?;
+        .map_err(|e| unavailable(tool, self.base(tool), None, e))?;
         self.cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

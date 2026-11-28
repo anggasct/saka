@@ -100,6 +100,65 @@ fn line(c: &DiagnosticCheck) -> String {
     text
 }
 
+fn count_warm_slots(warm_root: &std::path::Path) -> usize {
+    let Ok(repos) = std::fs::read_dir(warm_root) else {
+        return 0;
+    };
+    let mut slots = 0usize;
+    for repo in repos.flatten() {
+        if !repo.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(repo.path()) else {
+            continue;
+        };
+        slots += entries
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("slot-"))
+            })
+            .count();
+    }
+    slots
+}
+
+fn cache_subdirs(caches_root: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(caches_root) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names
+}
+
+fn attach_cache_pool_info(cfg: &Config, checks: &mut [DiagnosticCheck]) {
+    let data_dir = cfg.data_dir();
+    let warm_slots = count_warm_slots(&data_dir.join("envs").join(".warm"));
+    let caches = cache_subdirs(&data_dir.join("caches"));
+    for check in checks.iter_mut() {
+        if check.id == CheckId::ToolchainCache.as_str()
+            && check.code == "toolchain_cache_ok"
+            && let Some(params) = check.params.as_object_mut()
+        {
+            params.insert("caches".into(), json!(caches));
+            params.insert(
+                "warm_pool".into(),
+                json!({
+                    "per_repo": cfg.env.warm_pool_per_repo,
+                    "min_free_gb": cfg.env.warm_pool_min_free_gb,
+                    "slots": warm_slots,
+                }),
+            );
+        }
+    }
+}
+
 fn finish(report: &DiagnosticReport, json: bool, strict: bool, refused: bool) -> ExitCode {
     if json {
         cli::out(&serde_json::to_string(report).unwrap_or_default());
@@ -289,6 +348,7 @@ pub async fn run(
             unreachable_report(&filter, &account_of(&cfg), &server)
         };
         client.checks.extend(server_part);
+        attach_cache_pool_info(&cfg, &mut client.checks);
         let r = report(ReportMode::Offline, VERSION, client.checks);
         return finish(&r, json, args.strict, false);
     }
@@ -359,10 +419,47 @@ pub async fn run(
         };
     };
     client.checks.extend(server_report.checks);
+    attach_cache_pool_info(&cfg, &mut client.checks);
     let r = report(
         ReportMode::Online,
         &server_report.server_version,
         client.checks,
     );
     finish(&r, json, args.strict, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toolchain_cache_check_reports_warm_pool_slots_and_shared_caches() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(data.join("envs/.warm/repo-1/slot-0")).unwrap();
+        std::fs::create_dir_all(data.join("envs/.warm/repo-1/slot-1")).unwrap();
+        std::fs::create_dir_all(data.join("caches/cargo")).unwrap();
+        std::fs::create_dir_all(data.join("caches/uv")).unwrap();
+        let cfg = Config::parse(&format!(
+            "[server]\ndata_dir = {:?}\n[env]\nwarm_pool_per_repo = 4\nwarm_pool_min_free_gb = 10\n",
+            data.display().to_string()
+        ))
+        .unwrap();
+        let mut checks = vec![DiagnosticCheck::from(&CheckResult {
+            id: CheckId::ToolchainCache,
+            subject: Subject::instance(),
+            finding: eval::toolchain_cache(&saka_core::diagnostics::ToolchainCache {
+                path: data.join("toolchains").to_string_lossy().into_owned(),
+                writable: true,
+                installed: Vec::new(),
+            }),
+            duration_ms: 0,
+        })];
+        attach_cache_pool_info(&cfg, &mut checks);
+        assert_eq!(checks[0].params["caches"], json!(["cargo", "uv"]));
+        assert_eq!(
+            checks[0].params["warm_pool"],
+            json!({ "per_repo": 4, "min_free_gb": 10, "slots": 2 })
+        );
+    }
 }

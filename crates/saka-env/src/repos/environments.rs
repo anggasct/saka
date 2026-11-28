@@ -1,8 +1,9 @@
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use async_trait::async_trait;
-use saka_core::ids::EnvironmentId;
+use saka_core::ids::{EnvironmentId, RepoId};
 use saka_core::policy::RequestPath;
 use saka_core::redact::Redactor;
 use saka_core::vocab::SecretPurpose;
@@ -11,7 +12,8 @@ use saka_ports::{
     Checkout, CodeCheckout, CodeRequest, CommandUnit, DOCS_MAX_BYTES, DOCS_MAX_FILES, DocsRequest,
     EntryKind, EnvRef, Environments, PortError, PortResult, PrepareRequest, PreparedCode,
     PreparedDocs, PreparedEnvironment, Rebase, RecipeCommand, RecipeCommandOutcome, RepoRef,
-    RevertRequest, Reverted, TreeEntry, WorktreeChange, WorktreeFile, WorktreeState,
+    RevertRequest, Reverted, TreeEntry, WorktreeChange, WorktreeFile, WorktreePoolMetrics,
+    WorktreeState,
 };
 use serde_json::json;
 
@@ -19,13 +21,321 @@ use super::paths::{read_file_in, resolve_in, write_file_in};
 use super::{
     BASE_FILE, DOCS_DIR, DOCS_FILE, GIT_NOT_AN_ANCESTOR, GIT_UNKNOWN_COMMIT, GitRepos,
     LITERAL_PATHS, REBASE_COMMITTER_EMAIL, REBASE_COMMITTER_NAME, RECIPE_MAX_BYTES, RECIPE_PATH,
-    REPO_FILE_MAX_BYTES, arg, code_name_arg, io, is_sha, make_dirs_writable, project_path_arg,
-    recipe_env, set_tree_modes, sha_arg, tree_entries, write_log,
+    REPO_FILE_MAX_BYTES, WARM_DIR, arg, code_name_arg, io, is_sha, make_dirs_writable,
+    project_path_arg, recipe_env, set_tree_modes, sha_arg, tree_entries, write_log,
 };
 use crate::git::{Extra, GitOutput, failed};
 
 const PATCH_SCAN_COMMITS: u32 = 200;
 const PATCH_SCAN_BYTES: usize = 32 * 1024 * 1024;
+
+fn purge_env_files(root: &Path) -> std::io::Result<()> {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name == ".git" {
+                continue;
+            }
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            let is_env = name.as_encoded_bytes().starts_with(b".env");
+            if is_env {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    if !meta.file_type().is_symlink() {
+                        let mode = meta.permissions().mode();
+                        if mode & 0o200 == 0 {
+                            std::fs::set_permissions(
+                                &path,
+                                std::fs::Permissions::from_mode(mode | 0o200),
+                            )?;
+                        }
+                    }
+                    std::fs::remove_file(&path)?;
+                } else {
+                    make_dirs_writable(&path)?;
+                    std::fs::remove_dir_all(&path)?;
+                }
+            } else if !meta.file_type().is_symlink() && meta.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+impl GitRepos {
+    fn warm_repo_dir(&self, repo: RepoId) -> PathBuf {
+        self.cfg.envs_dir.join(WARM_DIR).join(repo.to_string())
+    }
+
+    fn free_disk_bytes(&self) -> Option<u64> {
+        let mut probe = self.cfg.envs_dir.as_path();
+        while !probe.exists() {
+            probe = probe.parent()?;
+        }
+        let stat = rustix::fs::statvfs(probe).ok()?;
+        Some(stat.f_bavail.saturating_mul(stat.f_frsize))
+    }
+
+    fn has_disk_space(&self) -> bool {
+        if self.cfg.warm_pool.min_free_bytes == 0 {
+            return true;
+        }
+        self.free_disk_bytes()
+            .is_some_and(|free| free >= self.cfg.warm_pool.min_free_bytes)
+    }
+
+    fn warm_slots(&self, repo: RepoId) -> Vec<PathBuf> {
+        let dir = self.warm_repo_dir(repo);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut slots: Vec<(SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                name.to_str().filter(|n| n.starts_with("slot-")).map(|_| {
+                    let path = entry.path();
+                    let mtime = entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .unwrap_or(SystemTime::UNIX_EPOCH);
+                    (mtime, path)
+                })
+            })
+            .collect();
+        slots.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        slots.into_iter().map(|(_, p)| p).collect()
+    }
+
+    fn next_warm_slot(&self, repo: RepoId) -> Option<PathBuf> {
+        let limit = self.cfg.warm_pool.per_repo;
+        if limit == 0 {
+            return None;
+        }
+        let dir = self.warm_repo_dir(repo);
+        let existing = self.warm_slots(repo);
+        if existing.len() >= limit {
+            return None;
+        }
+        (0..limit)
+            .map(|n| dir.join(format!("slot-{n}")))
+            .find(|candidate| !candidate.exists())
+    }
+
+    async fn remove_warm_slot(&self, bare: &Path, slot: &Path) {
+        if slot.exists() && self.inside_envs(slot) {
+            make_dirs_writable(slot).best_effort("make warm slot writable before removal");
+        }
+        if bare.join("HEAD").is_file() {
+            self.remove_worktree(bare, slot)
+                .await
+                .best_effort("remove warm worktree slot");
+        }
+        if slot.exists() && self.inside_envs(slot) {
+            std::fs::remove_dir_all(slot).best_effort("remove leftover warm slot directory");
+        }
+    }
+
+    async fn prune_warm_slots(&self, bare: &Path, repo: RepoId) {
+        for slot in self.warm_slots(repo) {
+            if self.has_disk_space() {
+                break;
+            }
+            self.remove_warm_slot(bare, &slot).await;
+        }
+        let dir = self.warm_repo_dir(repo);
+        if dir.is_dir() && std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_none()) {
+            std::fs::remove_dir(&dir).best_effort("remove empty warm repo directory");
+        }
+    }
+
+    async fn delete_unused_branch(&self, bare: &Path, branch: &str) -> PortResult<()> {
+        let branch_ref = format!("refs/heads/{branch}");
+        let still_used = self
+            .worktrees(bare)
+            .await?
+            .iter()
+            .any(|(_, b)| b.as_deref() == Some(branch_ref.as_str()));
+        if !still_used {
+            self.cfg
+                .git
+                .local(bare, &["branch", "-D", "--quiet", branch])
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn activate_warm_slot(
+        &self,
+        bare: &Path,
+        request: &PrepareRequest,
+        slot: &Path,
+        root: &Path,
+        worktree: &Path,
+        base: &str,
+    ) -> Result<(), String> {
+        if !slot.is_dir() || !slot.join(".git").exists() {
+            return Err("warm slot missing .git".into());
+        }
+        std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        std::fs::rename(slot, worktree).map_err(|e| e.to_string())?;
+        let wt = worktree.to_string_lossy().into_owned();
+        self.git_ok(bare, &["worktree", "repair", &wt], "worktree_repair")
+            .await
+            .map_err(|e| e.code)?;
+        self.git_ok(worktree, &["reset", "--hard", "--quiet"], "reset")
+            .await
+            .map_err(|e| e.code)?;
+        self.git_ok(worktree, &["clean", "-fd"], "clean")
+            .await
+            .map_err(|e| e.code)?;
+        purge_env_files(worktree).map_err(|e| e.to_string())?;
+        let checkout: Vec<&str> = match &request.checkout {
+            Checkout::Branch(branch) => vec![
+                "checkout",
+                "--quiet",
+                "--no-track",
+                "--force",
+                "-B",
+                branch,
+                base,
+            ],
+            Checkout::Detached | Checkout::Change { .. } => {
+                vec!["checkout", "--quiet", "--detach", "--force", base]
+            }
+        };
+        self.git_ok(worktree, &checkout, "checkout")
+            .await
+            .map_err(|e| e.code)?;
+        Ok(())
+    }
+
+    async fn try_acquire_warm(
+        &self,
+        bare: &Path,
+        request: &PrepareRequest,
+        root: &Path,
+        worktree: &Path,
+        base: &str,
+    ) -> bool {
+        if self.cfg.warm_pool.per_repo == 0 {
+            self.record_pool_miss(&request.repo.full_name, "disabled");
+            return false;
+        }
+        if !self.has_disk_space() {
+            self.prune_warm_slots(bare, request.repo.repo_id).await;
+            self.record_pool_miss(&request.repo.full_name, "low_disk");
+            return false;
+        }
+        let slots = self.warm_slots(request.repo.repo_id);
+        if slots.is_empty() {
+            self.record_pool_miss(&request.repo.full_name, "empty");
+            return false;
+        }
+        let mut saw_corrupt = false;
+        for slot in slots {
+            match self
+                .activate_warm_slot(bare, request, &slot, root, worktree, base)
+                .await
+            {
+                Ok(()) => {
+                    self.record_pool_hit(&request.repo.full_name);
+                    return true;
+                }
+                Err(_) => {
+                    saw_corrupt = true;
+                    self.remove_warm_slot(bare, worktree).await;
+                    self.remove_warm_slot(bare, &slot).await;
+                }
+            }
+        }
+        self.record_pool_miss(
+            &request.repo.full_name,
+            if saw_corrupt { "corrupt" } else { "empty" },
+        );
+        false
+    }
+
+    async fn park_warm_slot(&self, bare: &Path, root: &Path, slot: &Path) -> Result<(), String> {
+        let worktree = root.join("worktree");
+        let detach = match std::fs::read_to_string(root.join(BASE_FILE)) {
+            Ok(text)
+                if is_sha(text.trim())
+                    && self.has_commit(bare, text.trim()).await.unwrap_or(false) =>
+            {
+                text.trim().to_string()
+            }
+            _ => self
+                .git_ok(&worktree, &["rev-parse", "HEAD"], "rev_parse")
+                .await
+                .map_err(|e| e.code)?
+                .text(),
+        };
+        self.git_ok(&worktree, &["reset", "--hard", "--quiet"], "reset")
+            .await
+            .map_err(|e| e.code)?;
+        self.git_ok(
+            &worktree,
+            &["checkout", "--detach", "--force", "--quiet", &detach],
+            "checkout",
+        )
+        .await
+        .map_err(|e| e.code)?;
+        self.git_ok(&worktree, &["clean", "-fd"], "clean")
+            .await
+            .map_err(|e| e.code)?;
+        purge_env_files(&worktree).map_err(|e| e.to_string())?;
+        for dir in ["home", "tmp"] {
+            let path = root.join(dir);
+            if path.exists() {
+                std::fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
+            }
+        }
+        if let Some(parent) = slot.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&worktree, slot).map_err(|e| e.to_string())?;
+        let parked = slot.to_string_lossy().into_owned();
+        self.git_ok(bare, &["worktree", "repair", &parked], "worktree_repair")
+            .await
+            .map_err(|e| e.code)?;
+        Ok(())
+    }
+
+    async fn try_park_warm(&self, bare: &Path, env: &EnvRef, root: &Path) -> bool {
+        if self.cfg.warm_pool.per_repo == 0 {
+            return false;
+        }
+        let worktree = root.join("worktree");
+        if !worktree.join(".git").exists() {
+            return false;
+        }
+        if !self.has_disk_space() {
+            self.prune_warm_slots(bare, env.repo.repo_id).await;
+            return false;
+        }
+        let Some(slot) = self.next_warm_slot(env.repo.repo_id) else {
+            return false;
+        };
+        if self.park_warm_slot(bare, root, &slot).await.is_err() {
+            self.remove_warm_slot(bare, &slot).await;
+            return false;
+        }
+        if let Some(branch) = &env.branch {
+            self.delete_unused_branch(bare, branch)
+                .await
+                .best_effort("delete branch after parking warm worktree");
+        }
+        if root.exists() && self.inside_envs(root) {
+            std::fs::remove_dir_all(root)
+                .best_effort("remove env root after parking warm worktree");
+        }
+        true
+    }
+}
 
 impl GitRepos {
     pub(super) async fn patch_ids(
@@ -172,24 +482,29 @@ impl Environments for GitRepos {
         if worktree.exists() {
             std::fs::remove_dir_all(&worktree).map_err(|e| io("remove_worktree", &e))?;
         }
-        std::fs::create_dir_all(&root).map_err(|e| io("create_env_root", &e))?;
-        let wt = worktree.to_string_lossy();
-        let add: Vec<&str> = match &request.checkout {
-            Checkout::Branch(branch) => vec![
-                "worktree",
-                "add",
-                "--quiet",
-                "--no-track",
-                "-B",
-                branch,
-                &wt,
-                &base,
-            ],
-            Checkout::Detached | Checkout::Change { .. } => {
-                vec!["worktree", "add", "--quiet", "--detach", &wt, &base]
-            }
-        };
-        self.git_ok(&bare, &add, "worktree_add").await?;
+        if !self
+            .try_acquire_warm(&bare, request, &root, &worktree, &base)
+            .await
+        {
+            std::fs::create_dir_all(&root).map_err(|e| io("create_env_root", &e))?;
+            let wt = worktree.to_string_lossy();
+            let add: Vec<&str> = match &request.checkout {
+                Checkout::Branch(branch) => vec![
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "--no-track",
+                    "-B",
+                    branch,
+                    &wt,
+                    &base,
+                ],
+                Checkout::Detached | Checkout::Change { .. } => {
+                    vec!["worktree", "add", "--quiet", "--detach", &wt, &base]
+                }
+            };
+            self.git_ok(&bare, &add, "worktree_add").await?;
+        }
         // Written last: an environment without it is unfinished and is made again.
         let tmp = root.join(format!("{BASE_FILE}.tmp"));
         std::fs::write(&tmp, format!("{base}\n")).map_err(|e| io("write_base", &e))?;
@@ -1009,21 +1324,12 @@ impl Environments for GitRepos {
             make_dirs_writable(&root).map_err(|e| io("make_writable", &e))?;
         }
         if bare.join("HEAD").is_file() {
+            if self.try_park_warm(&bare, env, &root).await {
+                return Ok(());
+            }
             self.remove_worktree(&bare, &root.join("worktree")).await?;
             if let Some(branch) = &env.branch {
-                let branch_ref = format!("refs/heads/{branch}");
-                let still_used = self
-                    .worktrees(&bare)
-                    .await?
-                    .iter()
-                    .any(|(_, b)| b.as_deref() == Some(branch_ref.as_str()));
-                if !still_used {
-                    // Fails when the branch is already gone.
-                    self.cfg
-                        .git
-                        .local(&bare, &["branch", "-D", "--quiet", branch])
-                        .await?;
-                }
+                self.delete_unused_branch(&bare, branch).await?;
             }
         }
         if root.exists() && self.inside_envs(&root) {
@@ -1261,5 +1567,9 @@ impl Environments for GitRepos {
                 })
             })
             .unwrap_or(resolved)
+    }
+
+    fn worktree_pool_metrics(&self) -> WorktreePoolMetrics {
+        self.pool_metrics()
     }
 }

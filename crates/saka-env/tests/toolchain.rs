@@ -83,6 +83,8 @@ impl Fixture {
             go_dl_url: format!("{base}/dl"),
             node_dist_url: format!("{base}/dist"),
             npm_registry_url: format!("{base}/npm"),
+            uv_releases_url: format!("{base}/uv"),
+            rustup_dist_url: format!("{base}/rustup"),
             timeout: Duration::from_secs(10),
             user_agent: "saka-test".into(),
             platform: Platform::current(),
@@ -461,4 +463,291 @@ async fn a_host_version_comes_from_the_agent_path_with_only_path_in_its_environm
     assert_eq!(broken.code, "host_toolchain_unavailable");
     let none = ToolchainInstaller::new(f.config()).unwrap();
     assert_eq!(none.host_version(HostTool::Rust).await.unwrap(), None);
+}
+
+mod toolchain_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rust_installs_with_checksum_verification_shared_caches_and_cached_reuse() {
+        let fx = Fixture::new().await;
+        let top = "rust-1.99.1-x86_64-unknown-linux-gnu";
+        let archive = tarball(&[
+            Entry::File(&format!("{top}/components"), "rustc\ncargo\n", 0o644),
+            Entry::File(
+                &format!("{top}/rustc/bin/rustc"),
+                "#!/bin/sh\necho rustc 1.99.1\n",
+                0o755,
+            ),
+            Entry::File(
+                &format!("{top}/cargo/bin/cargo"),
+                "#!/bin/sh\necho cargo 1.99.1\n",
+                0o755,
+            ),
+        ]);
+        let tarball_url = format!(
+            "{}/rustup/dist/2026-09-01/rust-1.99.1-x86_64-unknown-linux-gnu.tar.gz",
+            fx.server.uri()
+        );
+        let manifest = format!(
+            "manifest-version = \"2\"\n\n[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\nurl = \"{tarball_url}\"\nhash = \"{}\"\n",
+            sha256(&archive)
+        );
+        Mock::given(method("GET"))
+            .and(path("/rustup/dist/channel-rust-1.99.1.toml"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(manifest))
+            .expect(1)
+            .mount(&fx.server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/rustup/dist/2026-09-01/rust-1.99.1-x86_64-unknown-linux-gnu.tar.gz",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(archive))
+            .expect(1)
+            .mount(&fx.server)
+            .await;
+
+        let installer = fx.installer(Some(LINUX_X64));
+        let rust = installer.install(Tool::Rust, "1.99.1").await.unwrap();
+        let dir = fx.root.join("rust").join("1.99.1-linux-x64");
+        assert!(rust.downloaded);
+        assert_eq!(rust.bin_dir, dir.join("bin").to_string_lossy());
+        assert_eq!(
+            rust.env["CARGO_HOME"],
+            fx.caches.join("cargo").to_string_lossy()
+        );
+        assert_eq!(
+            rust.env["RUSTUP_HOME"],
+            fx.root.join("rustup").to_string_lossy()
+        );
+        assert_eq!(
+            rust.env["RUSTUP_TOOLCHAIN"],
+            "1.99.1-x86_64-unknown-linux-gnu"
+        );
+        assert!(fx.caches.join("cargo").is_dir());
+        assert_eq!(
+            std::fs::read_link(
+                fx.root
+                    .join("rustup")
+                    .join("toolchains")
+                    .join("1.99.1-x86_64-unknown-linux-gnu")
+            )
+            .unwrap(),
+            dir
+        );
+        let out = std::process::Command::new(dir.join("bin/rustc"))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "rustc 1.99.1\n");
+        let cargo_out = std::process::Command::new(dir.join("bin/cargo"))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&cargo_out.stdout), "cargo 1.99.1\n");
+        assert!(!writable(&dir.join("bin/rustc")));
+        assert!(!writable(&dir));
+        assert!(fx.leftovers().is_empty());
+
+        let again = installer.install(Tool::Rust, "1.99.1").await.unwrap();
+        assert!(!again.downloaded);
+        assert_eq!(again.bin_dir, rust.bin_dir);
+        assert_eq!(again.env, rust.env);
+    }
+
+    #[tokio::test]
+    async fn rust_checksum_mismatch_is_permanent_and_leaves_no_artifacts() {
+        let fx = Fixture::new().await;
+        let top = "rust-1.99.1-x86_64-unknown-linux-gnu";
+        let archive = tarball(&[Entry::File(&format!("{top}/bin/rustc"), "fake", 0o755)]);
+        let tarball_url = format!(
+            "{}/rustup/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.gz",
+            fx.server.uri()
+        );
+        let manifest = format!(
+            "manifest-version = \"2\"\n\n[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\nurl = \"{tarball_url}\"\nhash = \"{}\"\n",
+            "de".repeat(32)
+        );
+        Mock::given(method("GET"))
+            .and(path("/rustup/dist/channel-rust-1.99.1.toml"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(manifest))
+            .mount(&fx.server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/rustup/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.gz",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(archive))
+            .mount(&fx.server)
+            .await;
+
+        let err = fx
+            .installer(Some(LINUX_X64))
+            .install(Tool::Rust, "1.99.1")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "toolchain_unavailable");
+        assert!(!err.retryable);
+        assert_eq!(err.params["cause"], "checksum_mismatch");
+        assert!(!fx.root.join("rust").join("1.99.1-linux-x64").exists());
+        assert!(fx.leftovers().is_empty());
+    }
+
+    #[tokio::test]
+    async fn rust_component_path_traversal_is_refused() {
+        let fx = Fixture::new().await;
+        let top = "rust-1.99.1-x86_64-unknown-linux-gnu";
+        let archive = tarball(&[Entry::File(
+            &format!("{top}/components"),
+            "../outside\n",
+            0o644,
+        )]);
+        let tarball_url = format!(
+            "{}/rustup/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.gz",
+            fx.server.uri()
+        );
+        let manifest = format!(
+            "manifest-version = \"2\"\n\n[pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\nurl = \"{tarball_url}\"\nhash = \"{}\"\n",
+            sha256(&archive)
+        );
+        Mock::given(method("GET"))
+            .and(path("/rustup/dist/channel-rust-1.99.1.toml"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(manifest))
+            .mount(&fx.server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/rustup/dist/rust-1.99.1-x86_64-unknown-linux-gnu.tar.gz",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(archive))
+            .mount(&fx.server)
+            .await;
+
+        let err = fx
+            .installer(Some(LINUX_X64))
+            .install(Tool::Rust, "1.99.1")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "toolchain_unavailable");
+        assert!(!err.retryable);
+        assert_eq!(err.params["cause"], "archive_invalid");
+        assert!(!fx.root.join("rust").join("1.99.1-linux-x64").exists());
+        assert!(fx.leftovers().is_empty());
+    }
+
+    #[tokio::test]
+    async fn uv_and_python_install_with_checksum_shared_cache_and_cached_reuse() {
+        let fx = Fixture::new().await;
+        let counter = fx._dir.path().join("uv-calls.log");
+        let uv_script = format!(
+            "#!/bin/sh\n\
+             set -e\n\
+             printf 'call\\n' >> '{}'\n\
+             if [ \"$1\" = \"python\" ] && [ \"$2\" = \"install\" ]; then\n\
+               ver=\"$3\"\n\
+               mkdir -p \"$UV_PYTHON_INSTALL_DIR/cpython-$ver/bin\"\n\
+               printf '#!/bin/sh\\necho Python %s\\n' \"$ver\" > \"$UV_PYTHON_INSTALL_DIR/cpython-$ver/bin/python3\"\n\
+               chmod 755 \"$UV_PYTHON_INSTALL_DIR/cpython-$ver/bin/python3\"\n\
+               exit 0\n\
+             fi\n\
+             echo \"uv 0.7.12\"\n",
+            counter.display()
+        );
+        let top = "uv-x86_64-unknown-linux-gnu";
+        let archive = tarball(&[Entry::File(&format!("{top}/uv"), &uv_script, 0o755)]);
+        Mock::given(method("GET"))
+            .and(path("/uv/0.7.12/uv-x86_64-unknown-linux-gnu.tar.gz.sha256"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                "{}  uv-x86_64-unknown-linux-gnu.tar.gz\n",
+                sha256(&archive)
+            )))
+            .expect(1)
+            .mount(&fx.server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/uv/0.7.12/uv-x86_64-unknown-linux-gnu.tar.gz"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(archive))
+            .expect(1)
+            .mount(&fx.server)
+            .await;
+
+        let installer = fx.installer(Some(LINUX_X64));
+        let uv = installer.install(Tool::Uv, "0.7.12").await.unwrap();
+        assert!(uv.downloaded);
+        assert_eq!(
+            uv.env["UV_CACHE_DIR"],
+            fx.caches.join("uv").to_string_lossy()
+        );
+        let uv_again = installer.install(Tool::Uv, "0.7.12").await.unwrap();
+        assert!(!uv_again.downloaded);
+
+        let python = installer.install(Tool::Python, "3.12.7").await.unwrap();
+        let py_dir = fx.root.join("python").join("3.12.7-linux-x64");
+        assert!(python.downloaded);
+        assert_eq!(python.bin_dir, py_dir.join("bin").to_string_lossy());
+        assert_eq!(
+            python.env["UV_CACHE_DIR"],
+            fx.caches.join("uv").to_string_lossy()
+        );
+        assert_eq!(
+            python.env["PIP_CACHE_DIR"],
+            fx.caches.join("pip").to_string_lossy()
+        );
+        let out = std::process::Command::new(py_dir.join("bin/python3"))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "Python 3.12.7\n");
+        let out_short = std::process::Command::new(py_dir.join("bin/python"))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out_short.stdout),
+            "Python 3.12.7\n"
+        );
+        assert!(!writable(&py_dir));
+        assert!(fx.leftovers().is_empty());
+
+        let python_again = installer.install(Tool::Python, "3.12.7").await.unwrap();
+        assert!(!python_again.downloaded);
+        assert_eq!(python_again.bin_dir, python.bin_dir);
+        let calls = std::fs::read_to_string(&counter).unwrap();
+        assert_eq!(calls.lines().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn python_bootstraps_default_uv_and_rejects_uv_checksum_mismatch() {
+        let fx = Fixture::new().await;
+        let archive = tarball(&[Entry::File(
+            "uv-x86_64-unknown-linux-gnu/uv",
+            "#!/bin/sh\necho bad\n",
+            0o755,
+        )]);
+        let ver = saka_env::DEFAULT_UV_VERSION;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/uv/{ver}/uv-x86_64-unknown-linux-gnu.tar.gz.sha256"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                "{}  uv-x86_64-unknown-linux-gnu.tar.gz\n",
+                "00".repeat(32)
+            )))
+            .mount(&fx.server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/uv/{ver}/uv-x86_64-unknown-linux-gnu.tar.gz"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(archive))
+            .mount(&fx.server)
+            .await;
+
+        let err = fx
+            .installer(Some(LINUX_X64))
+            .install(Tool::Python, "3.12.7")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "toolchain_unavailable");
+        assert!(!err.retryable);
+        assert_eq!(err.params["cause"], "checksum_mismatch");
+        assert!(fx.leftovers().is_empty());
+    }
 }

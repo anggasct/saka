@@ -36,7 +36,7 @@ pub use env::{
     ExtraDir, OUTPUT_TAIL_BYTES, OUTPUT_TAIL_LINES, PrepareRequest, PreparedCode, PreparedDocs,
     PreparedEnvironment, REVERT_PATHS_MAX, Rebase, RecipeCommand, RecipeCommandOutcome,
     RecipePhase, Release, ReleaseIndex, RevertRequest, Reverted, WorktreeChange, WorktreeFile,
-    WorktreeState, code_path, output_tail,
+    WorktreePoolMetrics, WorktreeState, code_path, output_tail,
 };
 pub use git::{
     Blob, CommitFile, CommitFiles, CommitPush, EntryKind, GitAccess, GitRemote, PushCommit, Repos,

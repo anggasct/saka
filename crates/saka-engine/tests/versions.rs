@@ -273,6 +273,9 @@ proptest! {
                 Tool::Go => VersionTool::Go,
                 Tool::Node => VersionTool::Node,
                 Tool::Pnpm => VersionTool::Pnpm,
+                Tool::Rust => VersionTool::Rust,
+                Tool::Python => VersionTool::Python,
+                Tool::Uv => unreachable!(),
             };
             let reported = report.toolchains.iter().find(|t| t.tool == which);
             let declared = toolchain::declared(env_tool, &files);
@@ -718,7 +721,7 @@ fn go_resolves_modern_and_legacy_release_names() {
 }
 
 #[test]
-fn rust_and_python_only_take_exact_hints() {
+fn rust_and_python_resolve_exact_hints_or_against_the_release_index() {
     let index = FakeReleases::new();
     let rust = |rv: &str| {
         resolved(
@@ -730,7 +733,7 @@ fn rust_and_python_only_take_exact_hints() {
             &index,
         )
     };
-    assert_eq!(rust("1.80"), Err("no_release_index".into()));
+    assert_eq!(rust("1.80"), Err("no_matching_release".into()));
     assert_eq!(rust("1.80.0"), Ok("1.80.0".into()));
     let python = resolved(
         VersionTool::Python,
@@ -743,8 +746,7 @@ fn rust_and_python_only_take_exact_hints() {
         ],
         &index,
     );
-    assert_eq!(python, Err("no_release_index".into()));
-    assert!(index.calls().is_empty());
+    assert_eq!(python, Err("no_matching_release".into()));
     let none = resolved(
         VersionTool::Rust,
         &[("Cargo.toml", "[package]\nname = \"x\"\n")],
@@ -950,7 +952,7 @@ fn every_proposal_row_gives_its_action_path_and_content_or_command() {
 }
 
 #[test]
-fn only_go_node_and_pnpm_are_provisioned_by_saka() {
+fn all_version_tools_are_provisioned_by_saka() {
     let report = detect(&[
         ("go.mod", "module x\ngo 1.26.1\n"),
         ("package.json", "{}"),
@@ -969,8 +971,8 @@ fn only_go_node_and_pnpm_are_provisioned_by_saka() {
             (VersionTool::Go, true),
             (VersionTool::Node, true),
             (VersionTool::Pnpm, true),
-            (VersionTool::Rust, false),
-            (VersionTool::Python, false),
+            (VersionTool::Rust, true),
+            (VersionTool::Python, true),
         ]
     );
 }
