@@ -27,7 +27,7 @@ use tokio::time::Instant;
 use crate::recipe::RECIPE_PATH;
 use crate::versions::{self, FileUse, Proposal, ProposalAction, RepoFiles, VersionStatus};
 use crate::views::scope_warnings;
-use crate::{Engine, EngineError, Integration, OPERATOR, Result};
+use crate::{Engine, EngineError, Integration, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiagnosticLimits {
@@ -50,6 +50,7 @@ impl Default for DiagnosticLimits {
 pub struct DiagnosticFilter {
     pub checks: Option<BTreeSet<CheckId>>,
     pub project_id: Option<ProjectId>,
+    pub project_only: bool,
 }
 
 impl DiagnosticFilter {
@@ -502,10 +503,14 @@ impl Engine {
             Ok(false) => return vec![eval::device_flow_unconfigured()],
             Err(e) => return vec![eval::check_failed(&e.code)],
         }
+        let owner = match self.first_owner_id() {
+            Ok(uid) => saka_core::identity::user_owner_key(uid),
+            Err(e) => return vec![eval::check_failed(&e.to_string())],
+        };
         let read = self.store.read(|c| {
             Ok((
-                link_rows::user_link(c, OPERATOR, integration_id)?.map(|r| r.link),
-                link_rows::latest_authorization(c, OPERATOR, integration_id)?,
+                link_rows::user_link(c, &owner, integration_id)?.map(|r| r.link),
+                link_rows::latest_authorization(c, &owner, integration_id)?,
                 authorship_rows::user_mode_projects_on(c, integration_id)?,
             ))
         });
@@ -521,7 +526,10 @@ impl Engine {
         eval::user_link(integration_id, link.as_ref(), failure, &names, now)
     }
 
-    fn project_config_check(&self, project: &Project) -> Vec<Finding> {
+    fn project_config_check(&self, project: &Project, project_only: bool) -> Vec<Finding> {
+        if project_only {
+            return eval::project_config(project, &[]);
+        }
         let bound: Vec<RepoId> = project.repos.iter().map(|r| r.repo_id).collect();
         match self
             .store
@@ -606,7 +614,7 @@ impl Engine {
                 ],
             };
             for &check in integration_checks {
-                if !filter.wants(check) {
+                if filter.project_only || !filter.wants(check) {
                     continue;
                 }
                 let run = match (supported, check) {
@@ -688,7 +696,7 @@ impl Engine {
                 }
             }
         }
-        if filter.wants(CheckId::TrackerCredential) {
+        if !filter.project_only && filter.wants(CheckId::TrackerCredential) {
             for tracker in &self.cfg.trackers {
                 let id = tracker.id.as_str();
                 let provider = tracker.provider.as_str();
@@ -746,10 +754,11 @@ impl Engine {
                 });
             }
             if filter.wants(CheckId::ProjectConfig) {
+                let project_only = filter.project_only;
                 planned.push(Planned {
                     id: CheckId::ProjectConfig,
                     subject: Subject::project(&pid, &project.name),
-                    run: async move { self.project_config_check(project) }.boxed(),
+                    run: async move { self.project_config_check(project, project_only) }.boxed(),
                 });
             }
             for id in [
@@ -809,59 +818,61 @@ impl Engine {
         };
         let (projects, repos) = self.diagnosed_workspace(filter)?;
         let mut planned = Vec::new();
-        for id in CheckId::server().filter(|id| filter.wants(*id)) {
-            let run = match id {
-                CheckId::ServerReady => {
-                    async move { vec![eval::server_ready(&self.readiness().failing())] }.boxed()
-                }
-                CheckId::DbMigrations => async move {
-                    one(self
-                        .store
-                        .schema_version()
-                        .map(|applied| {
-                            eval::migrations(MigrationState {
-                                applied: applied.unwrap_or(0),
-                                latest: saka_store::latest_migration(),
+        if !filter.project_only {
+            for id in CheckId::server().filter(|id| filter.wants(*id)) {
+                let run = match id {
+                    CheckId::ServerReady => {
+                        async move { vec![eval::server_ready(&self.readiness().failing())] }.boxed()
+                    }
+                    CheckId::DbMigrations => async move {
+                        one(self
+                            .store
+                            .schema_version()
+                            .map(|applied| {
+                                eval::migrations(MigrationState {
+                                    applied: applied.unwrap_or(0),
+                                    latest: saka_store::latest_migration(),
+                                })
                             })
-                        })
-                        .map_err(|e| PortError::permanent(e.code(), serde_json::json!({}))))
-                }
-                .boxed(),
-                CheckId::AgentQuota => async move {
-                    one(self
-                        .store
-                        .read(read::account_quotas)
-                        .map(|quotas| {
-                            eval::agent_quota(
-                                account,
-                                &quotas,
-                                self.cfg.loop_cfg.rate_limit_pause,
-                                now,
-                            )
-                        })
-                        .map_err(|e| PortError::permanent(e.code(), serde_json::json!({}))))
-                }
-                .boxed(),
-                CheckId::ToolchainSources => sources(&*self.ports.releases).boxed(),
-                CheckId::IncidentSource => self.incident_source_findings().boxed(),
-                CheckId::AuthConfig => async move {
-                    one(self
-                        .store
-                        .read(saka_store::identity::active_credentials)
-                        .map(|passkeys| eval::auth_config(self.cfg.auth_enabled, passkeys))
-                        .map_err(|e| PortError::permanent(e.code(), serde_json::json!({}))))
-                }
-                .boxed(),
-                _ => match host_check(&refs, id, account) {
-                    Some(run) => run,
-                    None => continue,
-                },
-            };
-            planned.push(Planned {
-                id,
-                subject: subject(id, account),
-                run,
-            });
+                            .map_err(|e| PortError::permanent(e.code(), serde_json::json!({}))))
+                    }
+                    .boxed(),
+                    CheckId::AgentQuota => async move {
+                        one(self
+                            .store
+                            .read(read::account_quotas)
+                            .map(|quotas| {
+                                eval::agent_quota(
+                                    account,
+                                    &quotas,
+                                    self.cfg.loop_cfg.rate_limit_pause,
+                                    now,
+                                )
+                            })
+                            .map_err(|e| PortError::permanent(e.code(), serde_json::json!({}))))
+                    }
+                    .boxed(),
+                    CheckId::ToolchainSources => sources(&*self.ports.releases).boxed(),
+                    CheckId::IncidentSource => self.incident_source_findings().boxed(),
+                    CheckId::AuthConfig => async move {
+                        one(self
+                            .store
+                            .read(saka_store::identity::active_credentials)
+                            .map(|passkeys| eval::auth_config(self.cfg.auth_enabled, passkeys))
+                            .map_err(|e| PortError::permanent(e.code(), serde_json::json!({}))))
+                    }
+                    .boxed(),
+                    _ => match host_check(&refs, id, account) {
+                        Some(run) => run,
+                        None => continue,
+                    },
+                };
+                planned.push(Planned {
+                    id,
+                    subject: subject(id, account),
+                    run,
+                });
+            }
         }
         planned.extend(self.scm_and_project_checks(filter, &projects, &repos, now));
         let checks = run(planned, self.cfg.diagnostics).await;

@@ -103,7 +103,23 @@ impl Query {
 }
 
 pub fn projects(conn: &Connection, page: &Page, include_removed: bool) -> Result<Vec<Project>> {
+    projects_scoped(conn, page, include_removed, None)
+}
+
+pub fn projects_scoped(
+    conn: &Connection,
+    page: &Page,
+    include_removed: bool,
+    allowed_projects: Option<&[ProjectId]>,
+) -> Result<Vec<Project>> {
     let mut q = Query::new();
+    if let Some(allowed) = allowed_projects {
+        if allowed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = allowed.iter().map(|p| p.0.to_string()).collect();
+        q.any_of("id", &ids);
+    }
     if !include_removed {
         q.clauses.push("removed_at IS NULL".into());
     }
@@ -314,6 +330,7 @@ pub struct WorkItemFilter {
     pub project: Option<ProjectId>,
     pub spec: Option<SpecId>,
     pub states: Vec<String>,
+    pub allowed_projects: Option<Vec<ProjectId>>,
 }
 
 pub fn work_items(
@@ -322,6 +339,13 @@ pub fn work_items(
     page: &Page,
 ) -> Result<Vec<(WorkItemId, Key)>> {
     let mut q = Query::new();
+    if let Some(allowed) = &filter.allowed_projects {
+        if allowed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = allowed.iter().map(|p| p.0.to_string()).collect();
+        q.any_of("project_id", &ids);
+    }
     if let Some(p) = filter.project {
         q.eq("project_id", p.0.to_string());
     }
@@ -371,6 +395,7 @@ pub struct PermissionFilter {
     pub work_item: Option<WorkItemId>,
     pub spec_draft: Option<SpecDraftId>,
     pub source: Option<AnswerKind>,
+    pub allowed_projects: Option<Vec<ProjectId>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,6 +410,7 @@ pub struct DecisionFilter {
     pub project: Option<ProjectId>,
     pub work_item: Option<WorkItemId>,
     pub spec_draft: Option<SpecDraftId>,
+    pub allowed_projects: Option<Vec<ProjectId>>,
 }
 
 pub type DecisionRow = (DecisionRequest, ProjectId);
@@ -399,6 +425,13 @@ pub fn decisions(
     page: &Page,
 ) -> Result<Vec<DecisionRow>> {
     let mut q = Query::new();
+    if let Some(allowed) = &filter.allowed_projects {
+        if allowed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = allowed.iter().map(|p| p.0.to_string()).collect();
+        q.any_of("project_id", &ids);
+    }
     q.any_of("state", &filter.states);
     if let Some(p) = filter.project {
         q.eq("project_id", p.0.to_string());
@@ -437,6 +470,13 @@ pub fn permissions(
     page: &Page,
 ) -> Result<Vec<PermissionRow>> {
     let mut q = Query::new();
+    if let Some(allowed) = &filter.allowed_projects {
+        if allowed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = allowed.iter().map(|p| p.0.to_string()).collect();
+        q.any_of("p.project_id", &ids);
+    }
     q.any_of("state", &filter.states);
     if let Some(p) = filter.project {
         q.eq("project_id", p.0.to_string());
@@ -580,7 +620,24 @@ pub fn active_sessions(
     project: Option<ProjectId>,
     page: &Page,
 ) -> Result<Vec<ActiveSessionRow>> {
+    active_sessions_scoped(conn, states, project, None, page)
+}
+
+pub fn active_sessions_scoped(
+    conn: &Connection,
+    states: &[String],
+    project: Option<ProjectId>,
+    allowed_projects: Option<&[ProjectId]>,
+    page: &Page,
+) -> Result<Vec<ActiveSessionRow>> {
     let mut q = Query::new();
+    if let Some(allowed) = allowed_projects {
+        if allowed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = allowed.iter().map(|p| p.0.to_string()).collect();
+        q.any_of("s.project_id", &ids);
+    }
     q.any_of("state", states);
     if let Some(p) = project {
         q.eq("project_id", p.0.to_string());

@@ -301,9 +301,18 @@ impl Engine {
     }
 
     pub fn projects(&self, page: &Page, include_removed: bool) -> Result<Paged<ProjectView>> {
+        self.projects_scoped(page, include_removed, None)
+    }
+
+    pub fn projects_scoped(
+        &self,
+        page: &Page,
+        include_removed: bool,
+        allowed_projects: Option<&[ProjectId]>,
+    ) -> Result<Paged<ProjectView>> {
         let rows = self
             .store
-            .read(|c| list::projects(c, &probe(page), include_removed))?;
+            .read(|c| list::projects_scoped(c, &probe(page), include_removed, allowed_projects))?;
         let paged = paged(rows, page, |p| (p.created_at.0, p.id.0));
         Ok(Paged {
             items: paged
@@ -552,13 +561,22 @@ impl Engine {
         project: Option<ProjectId>,
         page: &Page,
     ) -> Result<Paged<ActiveSessionView>> {
+        self.active_sessions_scoped(project, None, page)
+    }
+
+    pub fn active_sessions_scoped(
+        &self,
+        project: Option<ProjectId>,
+        allowed_projects: Option<&[ProjectId]>,
+        page: &Page,
+    ) -> Result<Paged<ActiveSessionView>> {
         let states: Vec<String> = ACTIVE_SESSION_STATES
             .iter()
             .map(|s| s.as_str().to_string())
             .collect();
-        let rows = self
-            .store
-            .read(|c| list::active_sessions(c, &states, project, &probe(page)))?;
+        let rows = self.store.read(|c| {
+            list::active_sessions_scoped(c, &states, project, allowed_projects, &probe(page))
+        })?;
         Ok(paged(rows, page, |r| (r.started_at.0, r.id.0)))
     }
 

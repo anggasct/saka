@@ -200,6 +200,7 @@ impl Engine {
             project: None,
             spec: Some(approved.spec.id),
             states: Vec::new(),
+            allowed_projects: None,
         };
         let page = list::Page {
             after: None,

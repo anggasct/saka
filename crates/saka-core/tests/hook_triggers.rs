@@ -36,6 +36,7 @@ fn task() -> Task {
         admitted_at: None,
         done_at: None,
         start_approved_at: None,
+        triggered_by_user_id: None,
         created_at: Timestamp(1),
         updated_at: Timestamp(1),
     });

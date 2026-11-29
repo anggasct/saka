@@ -151,6 +151,7 @@ fn plane_state_trigger_syncs_full_lifecycle_including_review_fix_and_idempotent_
                 project: Some(sim.project_id),
                 kind: None,
                 closed: false,
+                ..Default::default()
             },
             &saka_engine::Page {
                 after: None,

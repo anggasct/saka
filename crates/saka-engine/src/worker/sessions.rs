@@ -154,7 +154,7 @@ impl Engine {
             })),
             AuthorshipMode::User => {
                 let integration = self.repo_ref(task)?.integration_id;
-                let link = self.operator_link(&integration)?;
+                let link = self.task_user_link(task, &integration)?;
                 Ok(authorship::user_link_author(&integration, link.as_ref()))
             }
             AuthorshipMode::UserPat => {
@@ -171,12 +171,18 @@ impl Engine {
         }
     }
 
-    pub(super) fn operator_link(
+    pub(super) fn task_user_link(
         &self,
+        task: &Task,
         integration: &str,
     ) -> std::result::Result<Option<UserLink>, PortError> {
+        let uid = match task.item.triggered_by_user_id {
+            Some(uid) => uid,
+            None => self.first_owner_id().map_err(internal)?,
+        };
+        let owner = saka_core::identity::user_owner_key(uid);
         self.store
-            .read(|c| saka_store::user_link::user_link(c, crate::OPERATOR, integration))
+            .read(|c| saka_store::user_link::user_link(c, &owner, integration))
             .map(|row| row.map(|r| r.link))
             .map_err(|e| internal(e.into()))
     }
@@ -202,7 +208,7 @@ impl Engine {
                 by: OpenedBy::App,
             })),
             AuthorshipMode::User => {
-                let Some(link) = self.operator_link(integration)? else {
+                let Some(link) = self.task_user_link(task, integration)? else {
                     return Ok(Err(blocked(UserLinkCause::Missing)));
                 };
                 match self.refresh_user_link(link.id, RefreshReason::Use).await {

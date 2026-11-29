@@ -566,6 +566,7 @@ impl Engine {
         (batch.spec_dependencies, batch.work_item_dependencies) =
             spec::approval_graph(&spec, &view, &events, &items);
         batch.replaced_spec_dependencies.push(spec.id);
+        let triggered_by = self.user_id_for_actor(&cause.actor)?;
         let mut after = Some(spec.clone());
         let mut placed: BTreeMap<RepoId, Vec<String>> = BTreeMap::new();
         let mut current = tasks.clone();
@@ -573,7 +574,8 @@ impl Engine {
             after = spec::evolve(after, e, now);
             match e {
                 Event::WorkItemCreated { .. } => {
-                    if let Some(t) = task::evolve(None, e, now) {
+                    if let Some(mut t) = task::evolve(None, e, now) {
+                        t.item.triggered_by_user_id = triggered_by;
                         placed
                             .entry(t.item.repo_id)
                             .or_default()

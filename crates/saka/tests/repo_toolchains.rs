@@ -318,6 +318,7 @@ impl World {
         let filter = DiagnosticFilter {
             checks: Some(BTreeSet::from([CheckId::ToolchainRepo])),
             project_id,
+            ..DiagnosticFilter::default()
         };
         self.engine.diagnostics(&filter, "test").await.unwrap()
     }

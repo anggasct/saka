@@ -5,7 +5,7 @@ use saka_core::autonomy::RepoPolicy;
 use saka_core::ids::{
     BlockerId, ChangeRequestId, DecisionRequestId, EnvironmentId, GateResultId,
     PermissionRequestId, ProjectId, RegressionCheckId, RepoId, ReviewId, SessionId, SpecDraftId,
-    SpecId, SpecRevisionId, StageRunId, WorkItemId,
+    SpecId, SpecRevisionId, StageRunId, UserId, WorkItemId,
 };
 use saka_core::model::{
     AccountQuota, Blocker, ChangeRequest, ContextRef, DecisionAnswer, DecisionRequest, Environment,
@@ -87,7 +87,7 @@ impl RunOf {
 }
 
 const WORK_ITEM_COLUMNS: &str = "id, project_id, origin, spec_id, spec_revision_id, step_id, step_index, task_key,
-    work, repo_id, branch, state, stage, stage_phase, priority, version, admitted_at, done_at, start_approved_at, created_at, updated_at, kind";
+    work, repo_id, branch, state, stage, stage_phase, priority, version, admitted_at, done_at, start_approved_at, triggered_by_user_id, created_at, updated_at, kind";
 
 pub(crate) fn ts(row: &Row<'_>, col: &str) -> Result<Timestamp> {
     Ok(Timestamp(row.get(col)?))
@@ -124,6 +124,7 @@ fn work_item(row: &Row<'_>) -> Result<WorkItem> {
         admitted_at: opt_ts(row, "admitted_at")?,
         done_at: opt_ts(row, "done_at")?,
         start_approved_at: opt_ts(row, "start_approved_at")?,
+        triggered_by_user_id: opt_uuid(row, "triggered_by_user_id")?.map(UserId),
         created_at: ts(row, "created_at")?,
         updated_at: ts(row, "updated_at")?,
     })

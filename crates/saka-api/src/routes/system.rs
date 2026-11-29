@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::convert::Infallible;
 
 use axum::extract::{Query, State};
@@ -6,12 +6,14 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures_util::stream;
-use saka_core::ids::SessionId;
-use saka_engine::StoredEvent;
+use saka_core::authz::{InstanceRole, Permission, UserId};
+use saka_core::ids::{ProjectId, SessionId};
+use saka_engine::{Engine, RunOf, StoredEvent};
 
 use super::sessions::run_of;
 use super::tasks::opt_id;
 use super::{EVENT_BATCH, EVENT_POLL};
+use crate::authz::Authz;
 use crate::dto::{self, CAPABILITIES};
 use crate::http::{encode_cursor, ok, page};
 use crate::problem::ApiError;
@@ -21,7 +23,8 @@ use crate::state::AppState;
     get, path = "/api/v1/agent-accounts", tag = "runtime",
     responses((status = 200, body = dto::AgentAccountList))
 )]
-pub async fn list_agent_accounts(State(s): State<AppState>) -> Response {
+pub async fn list_agent_accounts(State(s): State<AppState>, authz: Authz) -> Response {
+    tri!(authz.require_global(Permission::ReadGlobalDiagnostics));
     let engine = tri!(s.engine());
     let accounts = tri!(engine.agent_accounts());
     ok(
@@ -38,6 +41,7 @@ pub async fn list_agent_accounts(State(s): State<AppState>) -> Response {
 )]
 pub async fn list_usage_records(
     State(s): State<AppState>,
+    authz: Authz,
     Query(q): Query<dto::UsageQuery>,
 ) -> Response {
     let engine = tri!(s.engine());
@@ -49,11 +53,49 @@ pub async fn list_usage_records(
     if run.is_none() && session.is_none() {
         return ApiError::validation("work_item_id", "required").into_response();
     }
-    let key = format!("usage:{run:?}:{session:?}");
+    if let Some(target) = run {
+        match target {
+            RunOf::WorkItem(wid) => match tri!(engine.work_item(wid)) {
+                Some(detail) => {
+                    tri!(
+                        authz.require_project(Permission::ReadProject, detail.task.item.project_id)
+                    );
+                }
+                None if !authz.is_owner() => return ApiError::not_found().into_response(),
+                None => {}
+            },
+            RunOf::SpecDraft(did) => match engine.spec_draft(did) {
+                Ok(draft) => {
+                    tri!(
+                        authz
+                            .require_project(Permission::ReadProject, draft.draft.draft.project_id)
+                    );
+                }
+                Err(_) if !authz.is_owner() => return ApiError::not_found().into_response(),
+                Err(_) => {}
+            },
+        }
+    }
+    if let Some(sid) = session {
+        match tri!(engine.session(sid)) {
+            Some(sess) => {
+                tri!(authz.require_project(Permission::ReadProject, sess.project_id));
+            }
+            None if !authz.is_owner() => return ApiError::not_found().into_response(),
+            None => {}
+        }
+    }
+    let key = format!("usage:{}:{run:?}:{session:?}", authz.user_id());
     let p = tri!(page(q.cursor.as_deref(), q.limit, &key));
     let rows = tri!(engine.usage_records(run, session));
+    let allowed = tri!(authz.allowed_projects());
     let mut items: Vec<_> = rows
         .iter()
+        .filter(|u| {
+            allowed
+                .as_ref()
+                .is_none_or(|list| list.contains(&u.project_id))
+        })
         .filter(|u| {
             p.after
                 .is_none_or(|a| (u.record.ended_at.0, u.record.id.0) > a)
@@ -122,6 +164,27 @@ pub(super) fn activity_event(a: &saka_core::model::SessionActivity) -> Event {
         .data(serde_json::to_string(&data).unwrap_or_default())
 }
 
+fn sse_scope(engine: &Engine, user_id: UserId) -> Option<(bool, HashSet<ProjectId>)> {
+    let user = match engine.user(user_id) {
+        Ok(Some(u)) if u.disabled_at.is_none() => u,
+        Ok(_) => return None,
+        Err(e) => {
+            tracing::warn!(error = %e, "reading user for SSE failed");
+            return None;
+        }
+    };
+    if user.instance_role == InstanceRole::Owner {
+        return Some((true, HashSet::new()));
+    }
+    match engine.user_memberships(user_id) {
+        Ok(list) => Some((false, list.into_iter().map(|m| m.project_id).collect())),
+        Err(e) => {
+            tracing::warn!(error = %e, "reading memberships for SSE failed");
+            None
+        }
+    }
+}
+
 #[utoipa::path(
     get, path = "/api/v1/events", tag = "system",
     params(dto::EventsQuery, ("Last-Event-ID" = Option<String>, Header, description = "Resume after this seq")),
@@ -132,10 +195,12 @@ pub(super) fn activity_event(a: &saka_core::model::SessionActivity) -> Event {
 )]
 pub async fn events(
     State(s): State<AppState>,
+    authz: Authz,
     headers: HeaderMap,
     Query(q): Query<dto::EventsQuery>,
 ) -> Response {
     let engine = tri!(s.engine().cloned());
+    let user_id = authz.user_id();
     let from_header = headers
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())
@@ -150,19 +215,41 @@ pub async fn events(
     };
     let activity_cursor = tri!(engine.last_activity_seq());
     let stream = stream::unfold(
-        (engine, (after, activity_cursor), VecDeque::<Event>::new()),
-        |(engine, (mut cursor, mut activity_cursor), mut buffer)| async move {
+        (
+            engine,
+            user_id,
+            (after, activity_cursor),
+            VecDeque::<(Option<ProjectId>, Event)>::new(),
+        ),
+        |(engine, user_id, (mut cursor, mut activity_cursor), mut buffer)| async move {
             loop {
-                if let Some(event) = buffer.pop_front() {
-                    return Some((
-                        Ok::<Event, Infallible>(event),
-                        (engine, (cursor, activity_cursor), buffer),
-                    ));
+                let (mut is_owner, mut allowed) = sse_scope(&engine, user_id)?;
+                while let Some((pid, event)) = buffer.pop_front() {
+                    if is_owner || pid.is_some_and(|p| allowed.contains(&p)) {
+                        return Some((
+                            Ok::<Event, Infallible>(event),
+                            (engine, user_id, (cursor, activity_cursor), buffer),
+                        ));
+                    }
                 }
                 match engine.events_after(cursor, EVENT_BATCH) {
                     Ok(list) if !list.is_empty() => {
                         cursor = list.last().map_or(cursor, |e| e.seq);
-                        buffer.extend(list.iter().map(sse_event));
+                        if list.iter().any(|e| e.project_id.is_none()) {
+                            let refreshed = sse_scope(&engine, user_id)?;
+                            is_owner = refreshed.0;
+                            allowed = refreshed.1;
+                        }
+                        for e in &list {
+                            let visible = if is_owner {
+                                true
+                            } else {
+                                e.project_id.is_some_and(|pid| allowed.contains(&pid))
+                            };
+                            if visible {
+                                buffer.push_back((e.project_id, sse_event(e)));
+                            }
+                        }
                     }
                     Ok(_) => {}
                     Err(e) => tracing::warn!(error = %e, "reading events failed"),
@@ -170,7 +257,16 @@ pub async fn events(
                 match engine.activities_after(activity_cursor, EVENT_BATCH) {
                     Ok(list) if !list.is_empty() => {
                         activity_cursor = list.last().map_or(activity_cursor, |(seq, _)| *seq);
-                        buffer.extend(list.iter().map(|(_, a)| activity_event(a)));
+                        for (_, a) in &list {
+                            let visible = if is_owner {
+                                true
+                            } else {
+                                a.project_id.is_some_and(|pid| allowed.contains(&pid))
+                            };
+                            if visible {
+                                buffer.push_back((a.project_id, activity_event(a)));
+                            }
+                        }
                     }
                     Ok(_) => {}
                     Err(e) => tracing::warn!(error = %e, "reading session activity failed"),

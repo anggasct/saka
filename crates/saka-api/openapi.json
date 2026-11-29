@@ -1089,6 +1089,15 @@
             }
           },
           {
+            "name": "assignee",
+            "in": "query",
+            "description": "`me` or a user UUID.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "cursor",
             "in": "query",
             "required": false,
@@ -1166,6 +1175,64 @@
           },
           "304": {
             "description": "The summary is unchanged"
+          }
+        }
+      }
+    },
+    "/api/v1/inbox/{inbox_item_id}/actions/assign": {
+      "post": {
+        "tags": [
+          "inbox"
+        ],
+        "operationId": "assign_inbox_item",
+        "parameters": [
+          {
+            "name": "inbox_item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 128 printable ASCII characters",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignInboxBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxItem"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -6719,6 +6786,20 @@
         },
         "additionalProperties": false
       },
+      "AssignInboxBody": {
+        "type": "object",
+        "properties": {
+          "assignee_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Target user UUID, or `null` to unassign."
+          }
+        },
+        "additionalProperties": false
+      },
       "AuthDevices": {
         "type": "object",
         "required": [
@@ -9013,6 +9094,13 @@
             "$ref": "#/components/schemas/InboxAction",
             "description": "The one primary action. It points at an endpoint that already exists; the inbox has none of its own."
           },
+          "assignee_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "closed_at": {
             "type": [
               "string",
@@ -10388,6 +10476,13 @@
                 "action": {
                   "$ref": "#/components/schemas/InboxAction",
                   "description": "The one primary action. It points at an endpoint that already exists; the inbox has none of its own."
+                },
+                "assignee_user_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
                 },
                 "closed_at": {
                   "type": [

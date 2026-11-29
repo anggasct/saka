@@ -2,11 +2,13 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use saka_core::authz::Permission;
 use saka_core::ids::{ProjectId, SpecDraftId};
 use saka_core::vocab::{DraftLocale, DraftMode, TargetKind, WorkKind};
 use saka_engine::{NewSpecDraft, Produced};
 
 use super::{reply, unexpected};
+use crate::authz::Authz;
 use crate::dto;
 use crate::http::{Mutation, body, encode_cursor, mutate, ok, page, path_id, require_key};
 use crate::problem::ApiError;
@@ -34,12 +36,15 @@ pub(super) const DRAFT_FINISHED: &[&str] = &["succeeded", "cancelled"];
 )]
 pub async fn create_spec_draft(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
+    let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::ManageDrafts, project));
     let key = tri!(require_key(&headers));
     let req: dto::CreateSpecDraftBody = tri!(body(&raw));
     let locale = match req.locale.as_deref() {
@@ -77,7 +82,6 @@ pub async fn create_spec_draft(
             )),
         }
     };
-    let project = ProjectId(tri!(path_id(&project)));
     let engine = tri!(s.engine().cloned());
     let viewer = engine.clone();
     let respond = move |p: Produced<'_>| match p {
@@ -134,11 +138,13 @@ pub async fn create_spec_draft(
 )]
 pub async fn list_spec_drafts(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     Query(q): Query<dto::SpecDraftQuery>,
 ) -> Response {
     let engine = tri!(s.engine());
     let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::ReadProject, project));
     let which = q.state.as_deref().unwrap_or("active");
     let states: Vec<String> = match which {
         "active" => DRAFT_ACTIVE,
@@ -166,10 +172,15 @@ pub async fn list_spec_drafts(
     params(("spec_draft_id" = uuid::Uuid, Path)),
     responses((status = 200, body = dto::SpecDraft), (status = 404, body = dto::Problem, content_type = "application/problem+json"))
 )]
-pub async fn get_spec_draft(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+pub async fn get_spec_draft(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(id): Path<String>,
+) -> Response {
     let engine = tri!(s.engine());
     let id = SpecDraftId(tri!(path_id(&id)));
     let view = tri!(engine.spec_draft(id));
+    tri!(authz.require_project(Permission::ReadProject, view.draft.draft.project_id));
     ok(StatusCode::OK, &dto::SpecDraft::from_view(&view))
 }
 
@@ -178,9 +189,15 @@ pub async fn get_spec_draft(State(s): State<AppState>, Path(id): Path<String>) -
     params(("spec_draft_id" = uuid::Uuid, Path)),
     responses((status = 200, body = dto::SpecDraftLintRoundList), (status = 404, body = dto::Problem, content_type = "application/problem+json"))
 )]
-pub async fn list_spec_draft_rounds(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+pub async fn list_spec_draft_rounds(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(id): Path<String>,
+) -> Response {
     let engine = tri!(s.engine());
     let id = SpecDraftId(tri!(path_id(&id)));
+    let view = tri!(engine.spec_draft(id));
+    tri!(authz.require_project(Permission::ReadProject, view.draft.draft.project_id));
     let rounds = tri!(engine.spec_draft_rounds(id));
     ok(
         StatusCode::OK,
@@ -204,11 +221,14 @@ pub async fn list_spec_draft_rounds(State(s): State<AppState>, Path(id): Path<St
 )]
 pub async fn get_spec_draft_content(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     Query(q): Query<dto::SpecDraftContentQuery>,
 ) -> Response {
     let engine = tri!(s.engine().cloned());
     let id = SpecDraftId(tri!(path_id(&id)));
+    let view = tri!(engine.spec_draft(id));
+    tri!(authz.require_project(Permission::ReadProject, view.draft.draft.project_id));
     let content = tri!(engine.spec_draft_content_at(id, q.path.as_deref()).await);
     ok(StatusCode::OK, &dto::SpecDraftContent::from_view(&content))
 }
@@ -218,9 +238,15 @@ pub async fn get_spec_draft_content(
     params(("spec_draft_id" = uuid::Uuid, Path)),
     responses((status = 200, body = dto::SpecDraftChanges), (status = 404, body = dto::Problem, content_type = "application/problem+json"))
 )]
-pub async fn get_spec_draft_changes(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+pub async fn get_spec_draft_changes(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(id): Path<String>,
+) -> Response {
     let engine = tri!(s.engine().cloned());
     let id = SpecDraftId(tri!(path_id(&id)));
+    let view = tri!(engine.spec_draft(id));
+    tri!(authz.require_project(Permission::ReadProject, view.draft.draft.project_id));
     let changes = tri!(engine.spec_draft_changes(id).await);
     ok(StatusCode::OK, &dto::SpecDraftChanges::from_view(&changes))
 }
@@ -234,9 +260,15 @@ pub async fn get_spec_draft_changes(State(s): State<AppState>, Path(id): Path<St
         (status = 409, body = dto::Problem, content_type = "application/problem+json"),
     )
 )]
-pub async fn get_spec_draft_packet(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+pub async fn get_spec_draft_packet(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(id): Path<String>,
+) -> Response {
     let engine = tri!(s.engine());
     let id = SpecDraftId(tri!(path_id(&id)));
+    let view = tri!(engine.spec_draft(id));
+    tri!(authz.require_project(Permission::ReadProject, view.draft.draft.project_id));
     let packet = tri!(engine.spec_draft_packet(id));
     ok(StatusCode::OK, &dto::SpecDraftPacket::from_view(&packet))
 }
@@ -257,12 +289,21 @@ struct EmptyBody {}
 
 pub(super) async fn draft_action(
     s: AppState,
+    authz: Authz,
     id: String,
     (method, uri, headers, raw): (Method, Uri, HeaderMap, Bytes),
     which: DraftAction,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let draft = SpecDraftId(tri!(path_id(&id)));
+    let engine = tri!(s.engine().cloned());
+    let before = engine.spec_draft(draft).ok();
+    let project = before.as_ref().map(|v| v.draft.draft.project_id);
+    if let Some(pid) = project {
+        tri!(authz.require_project(Permission::ManageDrafts, pid));
+    } else if !authz.is_owner() {
+        return ApiError::not_found().into_response();
+    }
+    let key = tri!(require_key(&headers));
     let (reason, text, attachments) = match which {
         DraftAction::Retry => {
             let req: dto::RetrySpecDraftBody = tri!(body(&raw));
@@ -287,9 +328,6 @@ pub(super) async fn draft_action(
             (None, None, Vec::new())
         }
     };
-    let engine = tri!(s.engine().cloned());
-    let before = engine.spec_draft(draft).ok();
-    let project = before.as_ref().map(|v| v.draft.draft.project_id);
     let last_round = before.and_then(|v| v.last_round);
     let viewer = engine.clone();
     let respond = move |p: Produced<'_>| match p {
@@ -367,13 +405,21 @@ pub(super) async fn draft_action(
 )]
 pub async fn retry_spec_draft(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    draft_action(s, id, (method, uri, headers, raw), DraftAction::Retry).await
+    draft_action(
+        s,
+        authz,
+        id,
+        (method, uri, headers, raw),
+        DraftAction::Retry,
+    )
+    .await
 }
 
 #[utoipa::path(
@@ -384,13 +430,21 @@ pub async fn retry_spec_draft(
 )]
 pub async fn cancel_spec_draft(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    draft_action(s, id, (method, uri, headers, raw), DraftAction::Cancel).await
+    draft_action(
+        s,
+        authz,
+        id,
+        (method, uri, headers, raw),
+        DraftAction::Cancel,
+    )
+    .await
 }
 
 #[utoipa::path(
@@ -401,13 +455,21 @@ pub async fn cancel_spec_draft(
 )]
 pub async fn message_spec_draft(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    draft_action(s, id, (method, uri, headers, raw), DraftAction::Message).await
+    draft_action(
+        s,
+        authz,
+        id,
+        (method, uri, headers, raw),
+        DraftAction::Message,
+    )
+    .await
 }
 
 #[utoipa::path(
@@ -418,13 +480,21 @@ pub async fn message_spec_draft(
 )]
 pub async fn commit_spec_draft(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    draft_action(s, id, (method, uri, headers, raw), DraftAction::Commit).await
+    draft_action(
+        s,
+        authz,
+        id,
+        (method, uri, headers, raw),
+        DraftAction::Commit,
+    )
+    .await
 }
 
 #[utoipa::path(
@@ -434,13 +504,21 @@ pub async fn commit_spec_draft(
 )]
 pub async fn close_spec_draft(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    draft_action(s, id, (method, uri, headers, raw), DraftAction::Close).await
+    draft_action(
+        s,
+        authz,
+        id,
+        (method, uri, headers, raw),
+        DraftAction::Close,
+    )
+    .await
 }
 
 #[utoipa::path(
@@ -451,11 +529,19 @@ pub async fn close_spec_draft(
 )]
 pub async fn discard_spec_draft(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    draft_action(s, id, (method, uri, headers, raw), DraftAction::Discard).await
+    draft_action(
+        s,
+        authz,
+        id,
+        (method, uri, headers, raw),
+        DraftAction::Discard,
+    )
+    .await
 }

@@ -68,8 +68,9 @@ impl Engine {
             cause,
             now,
         )?;
-        let redo_task = task::evolve(None, created, now)
+        let mut redo_task = task::evolve(None, created, now)
             .ok_or_else(|| EngineError::Internal("redo event made no task".into()))?;
+        redo_task.item.triggered_by_user_id = self.user_id_for_actor(&cause.actor)?;
         self.push_event(&mut batch, created, project, cause, now);
         batch
             .moved_work_item_dependencies

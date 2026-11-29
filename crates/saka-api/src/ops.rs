@@ -4,7 +4,9 @@ use std::fmt::Write as _;
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use saka_core::authz::Permission;
 
+use crate::authz::Authz;
 use crate::dto;
 use crate::http::ok;
 use crate::problem::ApiError;
@@ -93,7 +95,10 @@ fn histogram(t: &mut Text, name: &str, help: &str, h: &saka_engine::SecondsHisto
     get, path = "/metrics", tag = "ops",
     responses((status = 200, content_type = "text/plain; version=0.0.4", body = String))
 )]
-pub async fn metrics(State(s): State<AppState>) -> Response {
+pub async fn metrics(State(s): State<AppState>, authz: Authz) -> Response {
+    if let Err(e) = authz.require_global(Permission::ReadGlobalDiagnostics) {
+        return e.into_response();
+    }
     let engine = match s.engine() {
         Ok(e) => e,
         Err(e) => return e.into_response(),

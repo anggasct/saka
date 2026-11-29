@@ -3,6 +3,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use saka_core::authz::Permission;
 use saka_core::ids::{CredentialId, DeviceId};
 use saka_core::vocab::{DeviceKind, PairingPurpose};
 use saka_engine::{Engine, Produced, Reply, SessionIssued};
@@ -10,6 +11,7 @@ use serde_json::{Map, Value, json};
 use webauthn_rs::prelude::{Passkey, PublicKeyCredential, RegisterPublicKeyCredential, Uuid};
 
 use crate::auth::{Authenticator, Caller, CeremonyKind, SESSION_COOKIE};
+use crate::authz::Authz;
 use crate::dto;
 use crate::http::{Mutation, Reveal, body, mutate, mutate_revealing, ok, path_id, require_key};
 use crate::problem::{ApiError, correlation};
@@ -69,7 +71,7 @@ pub async fn status(State(s): State<AppState>, Extension(caller): Extension<Call
 )]
 pub async fn create_pairing(
     State(s): State<AppState>,
-    Extension(caller): Extension<Caller>,
+    authz: Authz,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -81,15 +83,12 @@ pub async fn create_pairing(
     let key = tri!(require_key(&headers));
     let req: dto::PairingBody = tri!(body(&raw));
     let purpose = PairingPurpose::from(req.purpose);
-    let local_cli = caller
-        .0
-        .as_ref()
-        .is_some_and(|p| p.device_kind == Some(DeviceKind::LocalCli));
+    let local_cli = authz.principal().device_kind == Some(DeviceKind::LocalCli);
     if purpose == PairingPurpose::Setup && !local_cli {
         return ApiError::new(StatusCode::FORBIDDEN, "setup_code_host_only", json!({}))
             .into_response();
     }
-    let target_user_id = caller.0.as_ref().map(|p| p.user_id);
+    let target_user_id = Some(authz.user_id());
     let engine = tri!(s.engine().cloned());
     let respond = |p: Produced<'_>| match p {
         Produced::Pairing(v) => match dto::PairingCreated::from_core(v) {
@@ -155,19 +154,24 @@ pub async fn pair(State(s): State<AppState>, raw: Bytes) -> Response {
     get, path = "/api/v1/auth/devices", tag = "auth",
     responses((status = 200, body = dto::AuthDevices), (status = 404, body = dto::Problem, content_type = "application/problem+json"))
 )]
-pub async fn list_devices(State(s): State<AppState>) -> Response {
+pub async fn list_devices(State(s): State<AppState>, authz: Authz) -> Response {
     if s.authenticator().is_none() {
         return disabled();
     }
     let engine = tri!(s.engine());
+    let (devices, credentials) = if authz.is_owner() {
+        (tri!(engine.devices()), tri!(engine.credentials()))
+    } else {
+        (
+            tri!(engine.devices_for_user(authz.user_id())),
+            tri!(engine.credentials_for_user(authz.user_id())),
+        )
+    };
     ok(
         StatusCode::OK,
         &dto::AuthDevices {
-            devices: tri!(engine.devices())
-                .iter()
-                .map(dto::Device::from)
-                .collect(),
-            credentials: tri!(engine.credentials())
+            devices: devices.iter().map(dto::Device::from).collect(),
+            credentials: credentials
                 .iter()
                 .map(dto::PasskeyCredential::from)
                 .collect(),
@@ -182,6 +186,7 @@ pub async fn list_devices(State(s): State<AppState>) -> Response {
 )]
 pub async fn revoke_device(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
@@ -194,6 +199,13 @@ pub async fn revoke_device(
     let key = tri!(require_key(&headers));
     let id = DeviceId(tri!(path_id(&id)));
     let engine = tri!(s.engine().cloned());
+    if let Some(device) = tri!(engine.device(id)) {
+        tri!(authz.require_global(Permission::ManageOwnIdentity {
+            target_user_id: device.user_id,
+        }));
+    } else if !authz.is_owner() {
+        return ApiError::not_found().into_response();
+    }
     let respond = |p: Produced<'_>| match p {
         Produced::Device(v) => reply(StatusCode::OK, &dto::Device::from(v)),
         _ => unexpected(),
@@ -525,6 +537,7 @@ pub async fn logout(State(s): State<AppState>, Extension(caller): Extension<Call
 )]
 pub async fn revoke_credential(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
@@ -537,6 +550,14 @@ pub async fn revoke_credential(
     let key = tri!(require_key(&headers));
     let id = CredentialId(tri!(path_id(&id)));
     let engine = tri!(s.engine().cloned());
+    if let Some(cred) = tri!(engine.credential(id)) {
+        tri!(authz.require_global(Permission::ManageOwnIdentity {
+            target_user_id: cred.user_id,
+        }));
+    } else if !authz.is_owner() {
+        return ApiError::not_found().into_response();
+    }
+    let caller_is_owner = authz.is_owner();
     let respond = |p: Produced<'_>| match p {
         Produced::Credential(v) => reply(StatusCode::OK, &dto::PasskeyCredential::from(v)),
         _ => unexpected(),
@@ -557,7 +578,7 @@ pub async fn revoke_credential(
         &respond,
         |cause, action| async move {
             engine
-                .revoke_credential(id, &cause, Some(&action))
+                .revoke_credential_for(id, caller_is_owner, &cause, Some(&action))
                 .map(|_| None)
                 .map_err(|e| (e, None))
         },

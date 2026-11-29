@@ -3,13 +3,13 @@ pub use saka_core::identity::Principal;
 use saka_core::identity::{
     Actor, Credential, DEVICE_TOKEN_PREFIX, Device, Pairing, ProjectMember, SECRET_BYTES,
     SESSION_TOKEN_PREFIX, TOUCH_INTERVAL_MS, User, name_valid, normalize_code, pairing_code,
-    secret_token, token_shape_valid,
+    secret_token, token_shape_valid, user_owner_key,
 };
 use saka_core::ids::{CredentialId, DeviceId, LoginSessionId, PairingId, ProjectId, UserId};
 use saka_core::rejection::Rejection;
 use saka_core::secret::SecretText;
 use saka_core::time::Timestamp;
-use saka_core::vocab::{DeviceKind, PairingPurpose, ProjectRole};
+use saka_core::vocab::{DeviceKind, InstanceRole, PairingPurpose, ProjectRole};
 use saka_store::Batch;
 use saka_store::identity::{
     self as rows, CredentialLogin, NewCredential, NewDevice, NewPairing, NewSession,
@@ -102,6 +102,59 @@ impl Engine {
 
     pub fn user_memberships(&self, user_id: UserId) -> Result<Vec<ProjectMember>> {
         Ok(self.store.read(|c| rows::user_memberships(c, user_id))?)
+    }
+
+    pub fn user_id_for_actor(&self, actor: &str) -> Result<Option<UserId>> {
+        if let Some(raw) = actor.strip_prefix("user:") {
+            return Ok(Uuid::parse_str(raw).ok().map(UserId));
+        }
+        if actor == crate::OPERATOR {
+            return Ok(Some(self.first_owner_id()?));
+        }
+        if let Some(raw) = actor.strip_prefix("operator:device:")
+            && let Ok(id) = Uuid::parse_str(raw)
+        {
+            return Ok(self
+                .store
+                .read(|c| rows::device(c, DeviceId(id)))?
+                .map(|d| d.user_id));
+        }
+        if let Some(raw) = actor.strip_prefix("operator:passkey:")
+            && let Ok(id) = Uuid::parse_str(raw)
+        {
+            return Ok(self
+                .store
+                .read(|c| rows::credential(c, CredentialId(id)))?
+                .map(|cr| cr.user_id));
+        }
+        Ok(None)
+    }
+
+    pub fn owner_key_for(&self, actor_or_owner: &str) -> Result<String> {
+        match self.user_id_for_actor(actor_or_owner)? {
+            Some(uid) => Ok(user_owner_key(uid)),
+            None => Ok(actor_or_owner.to_string()),
+        }
+    }
+
+    pub fn device(&self, id: DeviceId) -> Result<Option<Device>> {
+        Ok(self.store.read(|c| rows::device(c, id))?)
+    }
+
+    pub fn credential(&self, id: CredentialId) -> Result<Option<Credential>> {
+        Ok(self.store.read(|c| rows::credential(c, id))?)
+    }
+
+    pub fn devices_for_user(&self, user_id: UserId) -> Result<Vec<Device>> {
+        Ok(self
+            .store
+            .read(|c| rows::active_devices_for_user(c, user_id))?)
+    }
+
+    pub fn credentials_for_user(&self, user_id: UserId) -> Result<Vec<Credential>> {
+        Ok(self
+            .store
+            .read(|c| rows::active_credential_list_for_user(c, user_id))?)
     }
 
     pub fn authenticate_token(&self, token: &str) -> Result<Option<Principal>> {
@@ -545,6 +598,16 @@ impl Engine {
         cause: &Cause,
         action: Option<&Action<'_>>,
     ) -> Result<Credential> {
+        self.revoke_credential_for(id, true, cause, action)
+    }
+
+    pub fn revoke_credential_for(
+        &self,
+        id: CredentialId,
+        caller_is_owner: bool,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<Credential> {
         let _guard = self.locked()?;
         let now = self.now();
         let mut credential = self
@@ -553,7 +616,19 @@ impl Engine {
             .ok_or(EngineError::Rejected(Rejection::NotFound))?;
         let mut batch = Batch::new(now);
         if credential.revoked_at.is_none() {
-            if self.store.read(rows::active_credentials)? <= 1 {
+            let target_user = self.store.read(|c| rows::user(c, credential.user_id))?;
+            let is_active_owner = target_user
+                .as_ref()
+                .is_some_and(|u| u.instance_role == InstanceRole::Owner && u.disabled_at.is_none());
+            if is_active_owner && self.store.read(rows::active_owner_credentials)? <= 1 {
+                return Err(Rejection::LastCredential.into());
+            }
+            if !caller_is_owner
+                && self
+                    .store
+                    .read(|c| rows::active_credentials_for_user(c, credential.user_id))?
+                    <= 1
+            {
                 return Err(Rejection::LastCredential.into());
             }
             self.push_event(

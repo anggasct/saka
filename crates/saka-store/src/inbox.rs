@@ -38,6 +38,12 @@ pub struct InboxDismissal {
     pub id: InboxItemId,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InboxAssignment {
+    pub id: InboxItemId,
+    pub assignee_user_id: Option<UserId>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct InboxItem {
     pub id: InboxItemId,
@@ -68,11 +74,13 @@ impl InboxItem {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct InboxFilter {
     pub project: Option<ProjectId>,
     pub kind: Option<InboxKind>,
     pub closed: bool,
+    pub assignee: Option<UserId>,
+    pub allowed_projects: Option<Vec<ProjectId>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +142,18 @@ pub fn load(conn: &Connection, id: InboxItemId) -> Result<Option<InboxItem>> {
 pub fn list(conn: &Connection, filter: &InboxFilter, page: &Page) -> Result<Vec<(InboxItem, Key)>> {
     let mut clauses: Vec<String> = Vec::new();
     let mut binds: Vec<Box<dyn ToSql>> = Vec::new();
+    if let Some(allowed) = &filter.allowed_projects {
+        if allowed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = allowed.iter().map(|p| p.0.to_string()).collect();
+        let json = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into());
+        binds.push(Box::new(json));
+        clauses.push(format!(
+            "i.project_id IN (SELECT value FROM json_each(?{}))",
+            binds.len()
+        ));
+    }
     clauses.push(
         if filter.closed {
             "i.state IN ('resolved', 'dismissed')"
@@ -149,6 +169,10 @@ pub fn list(conn: &Connection, filter: &InboxFilter, page: &Page) -> Result<Vec<
     if let Some(k) = filter.kind {
         binds.push(Box::new(k.as_str().to_string()));
         clauses.push(format!("i.kind = ?{}", binds.len()));
+    }
+    if let Some(u) = filter.assignee {
+        binds.push(Box::new(u.to_string()));
+        clauses.push(format!("i.assignee_user_id = ?{}", binds.len()));
     }
     if let Some((key, id)) = page.after {
         binds.push(Box::new(key));
@@ -178,36 +202,98 @@ pub fn list(conn: &Connection, filter: &InboxFilter, page: &Page) -> Result<Vec<
 }
 
 pub fn summary(conn: &Connection, day_start: Timestamp) -> Result<InboxSummary> {
+    summary_scoped(conn, day_start, None)
+}
+
+pub fn summary_scoped(
+    conn: &Connection,
+    day_start: Timestamp,
+    allowed_projects: Option<&[ProjectId]>,
+) -> Result<InboxSummary> {
     let mut by_kind: BTreeMap<InboxKind, i64> = InboxKind::ALL.iter().map(|k| (*k, 0)).collect();
-    let mut stmt = conn.prepare(
-        "SELECT i.kind, COUNT(*)
-         FROM inbox_item i
-         JOIN project p ON p.id = i.project_id
-         WHERE i.state = 'open' AND p.removed_at IS NULL
-         GROUP BY i.kind",
-    )?;
-    let mut rows = stmt.query([])?;
+    let scope_json = match allowed_projects {
+        Some([]) => {
+            return Ok(InboxSummary {
+                open: 0,
+                by_kind,
+                running: 0,
+                merged_today: 0,
+            });
+        }
+        Some(list) => {
+            let ids: Vec<String> = list.iter().map(|p| p.0.to_string()).collect();
+            Some(serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()))
+        }
+        None => None,
+    };
     let mut open = 0;
-    while let Some(row) = rows.next()? {
-        let kind: String = row.get(0)?;
-        let count: i64 = row.get(1)?;
-        open += count;
-        if let Ok(kind) = kind.parse::<InboxKind>() {
-            by_kind.insert(kind, count);
+    if let Some(scope) = &scope_json {
+        let mut stmt = conn.prepare(
+            "SELECT i.kind, COUNT(*)
+             FROM inbox_item i
+             JOIN project p ON p.id = i.project_id
+             WHERE i.state = 'open' AND p.removed_at IS NULL
+               AND i.project_id IN (SELECT value FROM json_each(?1))
+             GROUP BY i.kind",
+        )?;
+        let mut rows = stmt.query([scope])?;
+        while let Some(row) = rows.next()? {
+            let kind: String = row.get(0)?;
+            let count: i64 = row.get(1)?;
+            open += count;
+            if let Ok(kind) = kind.parse::<InboxKind>() {
+                by_kind.insert(kind, count);
+            }
+        }
+    } else {
+        let mut stmt = conn.prepare(
+            "SELECT i.kind, COUNT(*)
+             FROM inbox_item i
+             JOIN project p ON p.id = i.project_id
+             WHERE i.state = 'open' AND p.removed_at IS NULL
+             GROUP BY i.kind",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let kind: String = row.get(0)?;
+            let count: i64 = row.get(1)?;
+            open += count;
+            if let Ok(kind) = kind.parse::<InboxKind>() {
+                by_kind.insert(kind, count);
+            }
         }
     }
-    let running = conn.query_row(
-        "SELECT COUNT(*) FROM work_item w
-         JOIN project p ON p.id = w.project_id
-         WHERE w.state = 'in_stage' AND p.removed_at IS NULL",
-        [],
-        |r| r.get(0),
-    )?;
-    let merged_today = conn.query_row(
-        "SELECT COUNT(*) FROM change_request WHERE role = 'code' AND state = 'merged' AND merged_at >= ?1",
-        [day_start.0],
-        |r| r.get(0),
-    )?;
+    let running = match &scope_json {
+        Some(scope) => conn.query_row(
+            "SELECT COUNT(*) FROM work_item w
+             JOIN project p ON p.id = w.project_id
+             WHERE w.state = 'in_stage' AND p.removed_at IS NULL
+               AND w.project_id IN (SELECT value FROM json_each(?1))",
+            [scope],
+            |r| r.get(0),
+        )?,
+        None => conn.query_row(
+            "SELECT COUNT(*) FROM work_item w
+             JOIN project p ON p.id = w.project_id
+             WHERE w.state = 'in_stage' AND p.removed_at IS NULL",
+            [],
+            |r| r.get(0),
+        )?,
+    };
+    let merged_today = match &scope_json {
+        Some(scope) => conn.query_row(
+            "SELECT COUNT(*) FROM change_request
+             WHERE role = 'code' AND state = 'merged' AND merged_at >= ?1
+               AND project_id IN (SELECT value FROM json_each(?2))",
+            params![day_start.0, scope],
+            |r| r.get(0),
+        )?,
+        None => conn.query_row(
+            "SELECT COUNT(*) FROM change_request WHERE role = 'code' AND state = 'merged' AND merged_at >= ?1",
+            [day_start.0],
+            |r| r.get(0),
+        )?,
+    };
     Ok(InboxSummary {
         open,
         by_kind,
@@ -232,6 +318,14 @@ pub(crate) fn dismiss(tx: &Transaction<'_>, d: &InboxDismissal, now: Timestamp) 
     tx.execute(
         "UPDATE inbox_item SET state = 'dismissed', closed_at = ?2 WHERE id = ?1 AND state = 'open'",
         params![d.id.to_string(), now.0],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn assign(tx: &Transaction<'_>, a: &InboxAssignment) -> Result<()> {
+    tx.execute(
+        "UPDATE inbox_item SET assignee_user_id = ?2 WHERE id = ?1 AND state = 'open'",
+        params![a.id.to_string(), a.assignee_user_id.map(|u| u.to_string())],
     )?;
     Ok(())
 }

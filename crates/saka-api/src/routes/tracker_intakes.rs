@@ -2,10 +2,12 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use saka_core::authz::Permission;
 use saka_core::ids::{IssueIntakeId, ProjectId};
 use saka_engine::{CreateTrackerIntake, Produced};
 
 use super::{reply, unexpected};
+use crate::authz::Authz;
 use crate::dto;
 use crate::http::{Mutation, body, encode_cursor, mutate, ok, page, path_id, require_key, states};
 use crate::problem::ApiError;
@@ -35,11 +37,13 @@ const INTAKE_STATES: &[&str] = &[
 )]
 pub async fn list_tracker_intakes(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     Query(q): Query<dto::TrackerIntakeQuery>,
 ) -> Response {
     let engine = tri!(s.engine());
     let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::ReadProject, project));
     let wanted = tri!(states(q.state.as_deref(), INTAKE_STATES));
     let integration_id = q
         .integration_id
@@ -74,10 +78,15 @@ pub async fn list_tracker_intakes(
         (status = 404, body = dto::Problem, content_type = "application/problem+json"),
     )
 )]
-pub async fn get_tracker_intake(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+pub async fn get_tracker_intake(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(id): Path<String>,
+) -> Response {
     let engine = tri!(s.engine());
     let id = IssueIntakeId(tri!(path_id(&id)));
     let view = tri!(engine.tracker_intake_view(id));
+    tri!(authz.require_project(Permission::ReadProject, view.intake.project_id));
     ok(StatusCode::OK, &dto::TrackerIntake::from_view(&view))
 }
 
@@ -93,14 +102,16 @@ pub async fn get_tracker_intake(State(s): State<AppState>, Path(id): Path<String
 )]
 pub async fn create_tracker_intake(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::ManageDrafts, project));
+    let key = tri!(require_key(&headers));
     let req: dto::CreateTrackerIntakeBody = tri!(body(&raw));
     if req.external_id.trim().is_empty() {
         return ApiError::validation("external_id", "invalid").into_response();
@@ -155,20 +166,26 @@ pub async fn create_tracker_intake(
 )]
 pub async fn dismiss_tracker_intake(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let id = IssueIntakeId(tri!(path_id(&id)));
-    let req: dto::DismissTrackerIntakeBody = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
     let project = engine
         .tracker_intake_view(id)
         .ok()
         .map(|v| v.intake.project_id);
+    if let Some(pid) = project {
+        tri!(authz.require_project(Permission::ManageDrafts, pid));
+    } else if !authz.is_owner() {
+        return ApiError::not_found().into_response();
+    }
+    let key = tri!(require_key(&headers));
+    let req: dto::DismissTrackerIntakeBody = tri!(body(&raw));
     let respond = |p: Produced<'_>| match p {
         Produced::TrackerIntake(v) => reply(StatusCode::OK, &dto::TrackerIntake::from_view(v)),
         _ => unexpected(),
@@ -209,20 +226,26 @@ pub async fn dismiss_tracker_intake(
 )]
 pub async fn retry_tracker_intake(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let id = IssueIntakeId(tri!(path_id(&id)));
-    let _: dto::RetryTrackerIntakeBody = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
     let project = engine
         .tracker_intake_view(id)
         .ok()
         .map(|v| v.intake.project_id);
+    if let Some(pid) = project {
+        tri!(authz.require_project(Permission::ManageDrafts, pid));
+    } else if !authz.is_owner() {
+        return ApiError::not_found().into_response();
+    }
+    let key = tri!(require_key(&headers));
+    let _: dto::RetryTrackerIntakeBody = tri!(body(&raw));
     let respond = |p: Produced<'_>| match p {
         Produced::TrackerIntake(v) => {
             reply(StatusCode::ACCEPTED, &dto::TrackerIntake::from_view(v))

@@ -61,6 +61,7 @@ fn findings(sim: &Sim, check: CheckId) -> Vec<(DiagnosticStatus, String)> {
             &DiagnosticFilter {
                 checks: Some(BTreeSet::from([check])),
                 project_id: Some(sim.project_id),
+                ..DiagnosticFilter::default()
             },
             "test",
         ))

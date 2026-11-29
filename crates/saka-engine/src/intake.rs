@@ -541,6 +541,7 @@ impl Engine {
         }
         let mut created =
             current.ok_or_else(|| EngineError::Internal("accepted change made no task".into()))?;
+        created.item.triggered_by_user_id = self.user_id_for_actor(&cause.actor)?;
         batch.tasks.push(created.clone());
         let slug = created.external.as_ref().and_then(|x| {
             let link = x.spec.as_ref()?;

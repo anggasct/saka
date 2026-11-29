@@ -94,6 +94,7 @@ fn task(n: u32, state: WorkItemState, approved: bool, requested: Option<Autonomy
         admitted_at: None,
         done_at: None,
         start_approved_at: approved.then_some(Timestamp(2_000)),
+        triggered_by_user_id: None,
         created_at: Timestamp(1_000),
         updated_at: Timestamp(1_000),
     });

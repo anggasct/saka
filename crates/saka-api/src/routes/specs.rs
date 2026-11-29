@@ -2,11 +2,13 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use saka_core::authz::Permission;
 use saka_core::ids::{ProjectId, SpecId, SpecRevisionId};
 use saka_engine::{EngineError, Precondition, Produced, QuickRequest};
 use saka_spec::{Locale, QuickSpec, WorkKind};
 
 use super::{SPEC_STATES, reply, unexpected};
+use crate::authz::Authz;
 use crate::dto;
 use crate::http::{
     Mutation, body, encode_cursor, if_match, mutate, ok, page, path_id, require_key, states,
@@ -26,14 +28,16 @@ use crate::state::AppState;
 )]
 pub async fn add_spec(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::EditDocs, project));
+    let key = tri!(require_key(&headers));
     let req: dto::AddSpecBody = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
     let respond = |p: Produced<'_>| match p {
@@ -83,14 +87,16 @@ pub async fn add_spec(
 )]
 pub async fn add_quick_spec(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::QuickBugfix, project));
+    let key = tri!(require_key(&headers));
     let req: dto::QuickSpecBody = tri!(body(&raw));
     let request = tri!(quick_request(req));
     let engine = tri!(s.engine().cloned());
@@ -158,11 +164,13 @@ fn quick_request(req: dto::QuickSpecBody) -> Result<QuickRequest, ApiError> {
 )]
 pub async fn list_specs(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     Query(q): Query<dto::SpecListQuery>,
 ) -> Response {
     let engine = tri!(s.engine());
     let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::ReadProject, project));
     if tri!(engine.project(project)).is_none() {
         return ApiError::not_found().into_response();
     }
@@ -198,11 +206,14 @@ pub async fn list_specs(
     params(("spec_id" = uuid::Uuid, Path)),
     responses((status = 200, body = dto::Spec), (status = 404, body = dto::Problem, content_type = "application/problem+json"))
 )]
-pub async fn get_spec(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+pub async fn get_spec(State(s): State<AppState>, authz: Authz, Path(id): Path<String>) -> Response {
     let engine = tri!(s.engine());
     let id = tri!(path_id(&id));
     match tri!(engine.spec(SpecId(id))) {
-        Some(v) => ok(StatusCode::OK, &dto::Spec::from_view(&v, true)),
+        Some(v) => {
+            tri!(authz.require_project(Permission::ReadProject, v.spec.project_id));
+            ok(StatusCode::OK, &dto::Spec::from_view(&v, true))
+        }
         None => ApiError::not_found().into_response(),
     }
 }
@@ -216,9 +227,14 @@ pub async fn get_spec(State(s): State<AppState>, Path(id): Path<String>) -> Resp
         (status = 502, body = dto::Problem, content_type = "application/problem+json"),
     )
 )]
-pub async fn list_files(State(s): State<AppState>, Path(project): Path<String>) -> Response {
+pub async fn list_files(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(project): Path<String>,
+) -> Response {
     let engine = tri!(s.engine());
     let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::ReadProject, project));
     let tree = tri!(engine.doc_tree(project).await);
     ok(StatusCode::OK, &dto::FileTree::from_view(&tree))
 }
@@ -249,11 +265,13 @@ pub(super) fn file_path(q: &dto::FileQuery) -> Result<&str, ApiError> {
 )]
 pub async fn get_file(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     Query(q): Query<dto::FileQuery>,
 ) -> Response {
     let engine = tri!(s.engine());
     let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::ReadProject, project));
     let path = tri!(file_path(&q));
     let file = tri!(engine.read_doc(project, path).await);
     ok(StatusCode::OK, &dto::FileContent::from_view(&file))
@@ -307,8 +325,10 @@ pub(super) fn precondition(headers: &HeaderMap) -> Result<Precondition, ApiError
         (status = 502, body = dto::Problem, content_type = "application/problem+json"),
     )
 )]
+#[allow(clippy::too_many_arguments, reason = "axum extractors for file write")]
 pub async fn put_file(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     Query(q): Query<dto::FileQuery>,
     method: Method,
@@ -316,8 +336,9 @@ pub async fn put_file(
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::EditDocs, project));
+    let key = tri!(require_key(&headers));
     let path = tri!(file_path(&q)).to_string();
     let req: dto::WriteFileBody = tri!(body(&raw));
     let pre = tri!(precondition(&headers));
@@ -364,7 +385,7 @@ pub async fn put_file(
     get, path = "/api/v1/spec-template", tag = "specs", params(dto::TemplateQuery),
     responses((status = 200, body = dto::SpecTemplate), (status = 422, body = dto::Problem, content_type = "application/problem+json"))
 )]
-pub async fn spec_template(Query(q): Query<dto::TemplateQuery>) -> Response {
+pub async fn spec_template(_authz: Authz, Query(q): Query<dto::TemplateQuery>) -> Response {
     let code = q.locale.as_deref().unwrap_or("en");
     let Some(locale) = saka_spec::Locale::from_code(code) else {
         return ApiError::validation("locale", "invalid").into_response();
@@ -396,18 +417,24 @@ pub async fn spec_template(Query(q): Query<dto::TemplateQuery>) -> Response {
 )]
 pub async fn approve_spec(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let spec = SpecId(tri!(path_id(&id)));
-    let tag = tri!(if_match(&headers));
-    let req: dto::OptionalReason = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
     let project = tri!(engine.spec(spec)).map(|v| v.spec.project_id);
+    if let Some(pid) = project {
+        tri!(authz.require_project(Permission::ApproveSpec, pid));
+    } else if !authz.is_owner() {
+        return ApiError::not_found().into_response();
+    }
+    let key = tri!(require_key(&headers));
+    let tag = tri!(if_match(&headers));
+    let req: dto::OptionalReason = tri!(body(&raw));
     let respond = |p: Produced<'_>| match p {
         Produced::Spec(v, _) => reply(StatusCode::OK, &dto::Spec::from_view(v, true)),
         _ => unexpected(),
@@ -457,17 +484,23 @@ pub async fn approve_spec(
 )]
 pub async fn withdraw_spec(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let spec = SpecId(tri!(path_id(&id)));
-    let req: dto::RequiredReason = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
     let project = tri!(engine.spec(spec)).map(|v| v.spec.project_id);
+    if let Some(pid) = project {
+        tri!(authz.require_project(Permission::ApproveSpec, pid));
+    } else if !authz.is_owner() {
+        return ApiError::not_found().into_response();
+    }
+    let key = tri!(require_key(&headers));
+    let req: dto::RequiredReason = tri!(body(&raw));
     let respond = |p: Produced<'_>| match p {
         Produced::Spec(v, _) => reply(StatusCode::OK, &dto::Spec::from_view(v, true)),
         _ => unexpected(),

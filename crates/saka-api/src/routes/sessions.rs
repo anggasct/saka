@@ -2,11 +2,13 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use saka_core::authz::Permission;
 use saka_core::ids::{ProjectId, SessionId, SpecDraftId, WorkItemId};
 use saka_engine::{Produced, RunOf, SessionCommand, SessionView, TimelineCursor};
 
 use super::tasks::opt_id;
 use super::{reply, unexpected};
+use crate::authz::Authz;
 use crate::dto;
 use crate::http::{Mutation, body, encode_cursor, mutate, ok, page, path_id, require_key};
 use crate::problem::ApiError;
@@ -17,11 +19,18 @@ use crate::state::AppState;
     params(("session_id" = uuid::Uuid, Path)),
     responses((status = 200, body = dto::Session), (status = 404, body = dto::Problem, content_type = "application/problem+json"))
 )]
-pub async fn get_session(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+pub async fn get_session(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(id): Path<String>,
+) -> Response {
     let engine = tri!(s.engine());
     let id = tri!(path_id(&id));
     match tri!(engine.session(SessionId(id))) {
-        Some(v) => ok(StatusCode::OK, &dto::Session::from_view(&v)),
+        Some(v) => {
+            tri!(authz.require_project(Permission::ReadProject, v.project_id));
+            ok(StatusCode::OK, &dto::Session::from_view(&v))
+        }
         None => ApiError::not_found().into_response(),
     }
 }
@@ -32,6 +41,7 @@ pub async fn get_session(State(s): State<AppState>, Path(id): Path<String>) -> R
 )]
 pub async fn list_sessions(
     State(s): State<AppState>,
+    authz: Authz,
     Query(q): Query<dto::SessionsQuery>,
 ) -> Response {
     let engine = tri!(s.engine());
@@ -46,6 +56,22 @@ pub async fn list_sessions(
     };
     match (run, active) {
         (Some(run), false) => {
+            match run {
+                RunOf::WorkItem(wid) => match tri!(engine.work_item(wid)) {
+                    Some(d) => {
+                        tri!(authz.require_project(Permission::ReadProject, d.task.item.project_id))
+                    }
+                    None if !authz.is_owner() => return ApiError::not_found().into_response(),
+                    None => {}
+                },
+                RunOf::SpecDraft(did) => match engine.spec_draft(did) {
+                    Ok(d) => tri!(
+                        authz.require_project(Permission::ReadProject, d.draft.draft.project_id)
+                    ),
+                    Err(_) if !authz.is_owner() => return ApiError::not_found().into_response(),
+                    Err(_) => {}
+                },
+            }
             let sessions = tri!(engine.sessions_of(run));
             ok(
                 StatusCode::OK,
@@ -56,9 +82,13 @@ pub async fn list_sessions(
         }
         (None, true) => {
             let project = tri!(opt_id(q.project_id.as_deref(), "project_id")).map(ProjectId);
-            let key = format!("sessions:{project:?}");
+            if let Some(pid) = project {
+                tri!(authz.require_project(Permission::ReadProject, pid));
+            }
+            let allowed = tri!(authz.allowed_projects());
+            let key = format!("sessions:{}:{project:?}", authz.user_id());
             let p = tri!(page(q.cursor.as_deref(), q.limit, &key));
-            let paged = tri!(engine.active_sessions(project, &p));
+            let paged = tri!(engine.active_sessions_scoped(project, allowed.as_deref(), &p));
             ok(
                 StatusCode::OK,
                 &dto::SessionsReply::Active(dto::ActiveSessionList {
@@ -96,11 +126,16 @@ pub(super) const TIMELINE_MAX: u32 = 500;
 )]
 pub async fn get_timeline(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     Query(q): Query<dto::TimelineQuery>,
 ) -> Response {
     let engine = tri!(s.engine());
     let id = SessionId(tri!(path_id(&id)));
+    match tri!(engine.session(id)) {
+        Some(v) => tri!(authz.require_project(Permission::ReadProject, v.project_id)),
+        None => return ApiError::not_found().into_response(),
+    }
     let limit = q.limit.unwrap_or(TIMELINE_DEFAULT);
     if !(1..=TIMELINE_MAX).contains(&limit) {
         return ApiError::validation("limit", "out_of_range").into_response();
@@ -138,14 +173,22 @@ pub(super) enum SessionAction {
 
 pub(super) async fn session_action(
     s: AppState,
+    authz: Authz,
     id: String,
     request: (Method, Uri, HeaderMap, Bytes),
     which: SessionAction,
 ) -> Response {
     let (method, uri, headers, raw) = request;
-    let key = tri!(require_key(&headers));
     let session = SessionId(tri!(path_id(&id)));
     let engine = tri!(s.engine().cloned());
+    let current = tri!(engine.session(session));
+    let project = current.as_ref().map(|v| v.project_id);
+    if let Some(pid) = project {
+        tri!(authz.require_project(Permission::TakeoverTask, pid));
+    } else if !authz.is_owner() {
+        return ApiError::not_found().into_response();
+    }
+    let key = tri!(require_key(&headers));
     let (command, reason) = match which {
         SessionAction::Steer => {
             let req: dto::SteerBody = tri!(body(&raw));
@@ -165,8 +208,6 @@ pub(super) async fn session_action(
             )
         }
     };
-    let current = tri!(engine.session(session));
-    let project = current.as_ref().map(|v| v.project_id);
     let respond = |p: Produced<'_>| match (p, &current) {
         (Produced::Session(session), Some(current)) => reply(
             StatusCode::ACCEPTED,
@@ -212,13 +253,21 @@ pub(super) async fn session_action(
 )]
 pub async fn steer(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    session_action(s, id, (method, uri, headers, raw), SessionAction::Steer).await
+    session_action(
+        s,
+        authz,
+        id,
+        (method, uri, headers, raw),
+        SessionAction::Steer,
+    )
+    .await
 }
 
 #[utoipa::path(
@@ -228,13 +277,21 @@ pub async fn steer(
 )]
 pub async fn interrupt(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    session_action(s, id, (method, uri, headers, raw), SessionAction::Interrupt).await
+    session_action(
+        s,
+        authz,
+        id,
+        (method, uri, headers, raw),
+        SessionAction::Interrupt,
+    )
+    .await
 }
 
 #[utoipa::path(
@@ -244,11 +301,19 @@ pub async fn interrupt(
 )]
 pub async fn stop(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    session_action(s, id, (method, uri, headers, raw), SessionAction::Stop).await
+    session_action(
+        s,
+        authz,
+        id,
+        (method, uri, headers, raw),
+        SessionAction::Stop,
+    )
+    .await
 }
