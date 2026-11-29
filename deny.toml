@@ -16,6 +16,7 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant was folded into zbus 6; zbus 5 reaches the desktop shell through keyring's Secret Service store and tauri-plugin-single-instance, which have not moved to zbus 6. Only the D-Bus wire code is affected by the notice. This entry fails the check as soon as zvariant leaves the tree" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names was folded into zbus 6; same dependents and status as RUSTSEC-2026-0370. This entry fails the check as soon as zbus_names leaves the tree" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive was folded into zbus 6; same dependents and status as RUSTSEC-2026-0370. This entry fails the check as soon as zvariant_derive leaves the tree" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; Saka uses jiff directly, and chrono only enters transitively through rmcp 3.9 and schemars 1.2 (saka-mcp). This entry fails the check as soon as chrono leaves the tree" },
 ]
 
 [licenses]
