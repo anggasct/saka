@@ -542,6 +542,13 @@ impl Engine {
         self.push_job(batch, job, Some(intake.project_id), cause);
     }
 
+    fn project_is_removed(&self, project_id: ProjectId) -> Result<bool> {
+        Ok(self
+            .store
+            .read(|c| read::load_project(c, project_id))?
+            .is_none_or(|p| p.is_removed()))
+    }
+
     pub(crate) fn accept_tracker_item(
         &self,
         batch: &mut Batch,
@@ -553,7 +560,8 @@ impl Engine {
         let summary = incoming.summary;
         let kind = entry.kind_for(&summary.labels);
         let lane = entry.lane_for(kind);
-        let title = clean_title(&summary.title);
+        let redactor = self.project_redactor(project.id)?;
+        let title = clean_title(&redactor.text(&summary.title));
         let author: String = if summary.author.is_empty() {
             "unknown".into()
         } else {
@@ -712,18 +720,24 @@ impl Engine {
         if item.summary.state_closed {
             return self.close_tracker_from_job(intake).await;
         }
-        let Some(title) = clean_title(&item.summary.title) else {
+        let redactor = self.project_redactor(project.id)?;
+        let Some(title) = clean_title(&redactor.text(&item.summary.title)) else {
             return Err(crate::register::invalid("title", "issue_title_empty"));
         };
-        let redactor = self.project_redactor(project.id)?;
         let body = clean_body(&item.body, &redactor);
+        let labels: Vec<String> = item
+            .summary
+            .labels
+            .iter()
+            .map(|l| redactor.text(l).into_owned())
+            .collect();
         match intake.lane {
             IssueLane::Bugfix => {
                 self.render_tracker_bugfix(intake, &project, &entry, &item, &title, &body)
                     .await
             }
             IssueLane::Draft => {
-                self.render_tracker_draft(intake, &project, &item, &title, &body)
+                self.render_tracker_draft(intake, &project, &item, &title, &labels, &body)
                     .await
             }
         }
@@ -836,6 +850,7 @@ impl Engine {
         project: &Project,
         item: &TrackerItem,
         title: &str,
+        labels: &[String],
         body: &str,
     ) -> Result<Effect> {
         let path = tracker_spec_path(project, intake.kind, title, &intake.display_key);
@@ -846,7 +861,7 @@ impl Engine {
                 title,
                 url: &item.summary.url,
                 author: &item.summary.author,
-                labels: &item.summary.labels,
+                labels,
                 body,
             },
         );
@@ -950,6 +965,19 @@ impl Engine {
         if mirror.posted_at.is_some() || mirror.answered_at.is_some() {
             return Ok(Effect::Skipped);
         }
+        let Some(intake) = self
+            .store
+            .read(|c| rows::load(c, mirror.intake_id))
+            .map_err(|e| internal(e.into()))?
+        else {
+            return Ok(Effect::Skipped);
+        };
+        if self
+            .project_is_removed(intake.project_id)
+            .map_err(internal)?
+        {
+            return Ok(Effect::Skipped);
+        }
         let body = format_decision_comment(
             &token,
             &question,
@@ -989,13 +1017,32 @@ impl Engine {
         key: &str,
         body: &str,
     ) -> Execution {
-        if let Some(id) = intake_id
-            && self
+        if let Some(project_id) = job.project_id
+            && self.project_is_removed(project_id).map_err(internal)?
+        {
+            return Ok(Effect::Skipped);
+        }
+        if let Some(id) = intake_id {
+            let Some(intake) = self
+                .store
+                .read(|c| rows::load(c, id))
+                .map_err(|e| internal(e.into()))?
+            else {
+                return Ok(Effect::Skipped);
+            };
+            if self
+                .project_is_removed(intake.project_id)
+                .map_err(internal)?
+            {
+                return Ok(Effect::Skipped);
+            }
+            if self
                 .store
                 .read(|c| rows::comment_posted(c, id, key))
                 .map_err(|e| internal(e.into()))?
-        {
-            return Ok(Effect::Skipped);
+            {
+                return Ok(Effect::Skipped);
+            }
         }
         match self.ports.tracker.post_comment(item_ref, body).await {
             Ok(_) => {
@@ -1042,6 +1089,12 @@ impl Engine {
         else {
             return Ok(Effect::Skipped);
         };
+        if self
+            .project_is_removed(intake.project_id)
+            .map_err(internal)?
+        {
+            return Ok(Effect::Skipped);
+        }
         if intake.state != expected_state {
             return Ok(Effect::Skipped);
         }
@@ -1113,6 +1166,12 @@ impl Engine {
         else {
             return Ok(Effect::Skipped);
         };
+        if self
+            .project_is_removed(intake.project_id)
+            .map_err(internal)?
+        {
+            return Ok(Effect::Skipped);
+        }
         let item_ref = item_ref_of(&intake);
         let link = ExternalLink {
             title,
@@ -1162,6 +1221,12 @@ impl Engine {
         else {
             return Ok(Effect::Skipped);
         };
+        if self
+            .project_is_removed(intake.project_id)
+            .map_err(internal)?
+        {
+            return Ok(Effect::Skipped);
+        }
         let item_ref = item_ref_of(&intake);
         match self.ports.tracker.close_item(&item_ref).await {
             Ok(outcome) => {

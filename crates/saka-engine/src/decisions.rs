@@ -258,7 +258,13 @@ impl Engine {
             now,
         );
 
-        let after = if intake.state == TrackerIntakeState::AwaitingDecision {
+        let other_open_mirrors = self
+            .store
+            .read(|c| tracker_rows::open_decision_mirrors(c, intake.id))?
+            .into_iter()
+            .any(|m| m.decision_id != decision_id);
+
+        let after = if intake.state == TrackerIntakeState::AwaitingDecision && !other_open_mirrors {
             let spec_approved = match intake.spec_id {
                 Some(spec_id) => self
                     .store

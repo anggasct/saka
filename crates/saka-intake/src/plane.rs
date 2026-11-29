@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 
 pub const PLANE_MIN_WRITE_ROLE: i64 = 15;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_RETRY_AFTER_SECS: i64 = 60;
 const MAX_RETRY_AFTER_SECS: i64 = 3600;
 const MAX_DELIVERY_ID_LEN: usize = 64;
@@ -156,6 +157,8 @@ impl Plane {
     pub fn new(cfg: PlaneConfig, clock: Arc<dyn Clock>) -> PortResult<Plane> {
         let http = Client::builder()
             .timeout(HTTP_TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .user_agent("saka")
             .build()
             .map_err(|e| PortError::tracker_unavailable(None, &e.to_string()))?;
@@ -601,6 +604,7 @@ impl WorkTracker for Plane {
             .take(MAX_TRACKER_ITEMS)
             .map(|entry| self.parse_summary(container_id, entry))
             .collect::<PortResult<Vec<_>>>()?;
+        let last_updated = items.last().map(|i| i.updated_at);
         if !query.state_names.is_empty() {
             items.retain(|i| {
                 query
@@ -609,7 +613,6 @@ impl WorkTracker for Plane {
                     .any(|wanted| wanted.eq_ignore_ascii_case(&i.state_name))
             });
         }
-        let last_updated = items.last().map(|i| i.updated_at);
         let next_page = reply.body["next_page_results"].as_bool().unwrap_or(false);
         let provider_cursor = reply.body["next_cursor"]
             .as_str()
@@ -872,7 +875,7 @@ impl WorkTracker for Plane {
         body: &[u8],
     ) -> PortResult<TrackerWebhookDelivery> {
         let Some(secret) = self.cfg.webhook_secret.as_ref() else {
-            return Err(PortError::permanent("webhook_unconfigured", json!({})));
+            return Err(PortError::permanent("webhook_not_configured", json!({})));
         };
         let sig_raw = header_value(headers, "x-plane-signature-256")
             .ok_or_else(|| PortError::permanent("webhook_signature_invalid", json!({})))?;
@@ -890,17 +893,16 @@ impl WorkTracker for Plane {
         let delivery_id = header_value(headers, "x-plane-delivery")
             .filter(|id| delivery_id_valid(id))
             .ok_or_else(|| {
-                PortError::permanent("webhook_malformed", json!({ "reason": "delivery_id" }))
+                PortError::permanent("webhook_malformed", json!({ "field": "X-Plane-Delivery" }))
             })?
             .to_string();
 
-        let payload: Value = serde_json::from_slice(body).map_err(|_| {
-            PortError::permanent("webhook_malformed", json!({ "reason": "invalid_json" }))
-        })?;
+        let payload: Value = serde_json::from_slice(body)
+            .map_err(|_| PortError::permanent("webhook_malformed", json!({ "field": "body" })))?;
         let event = payload["event"]
             .as_str()
             .or_else(|| header_value(headers, "x-plane-event"))
-            .ok_or_else(|| PortError::permanent("webhook_malformed", json!({ "reason": "event" })))?
+            .ok_or_else(|| PortError::permanent("webhook_malformed", json!({ "field": "event" })))?
             .to_string();
         let action = payload["action"].as_str().map(String::from);
         let data = &payload["data"];

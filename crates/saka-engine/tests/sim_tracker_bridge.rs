@@ -270,3 +270,109 @@ fn tracker_webhook_deduplicates_delivery_id_and_schedules_scan() {
         saka_engine::webhooks::WebhookOutcome::Duplicate
     );
 }
+
+#[test]
+fn title_and_label_secrets_are_redacted_and_removed_project_skips_outbound_jobs() {
+    let mut sim = plane_sim(TRACKER_WORKFLOW);
+    let title_secret = "ghp_111111111111111111111111111111111111";
+    let label_secret = "ghp_222222222222222222222222222222222222";
+    sim.world.open_tracker_item(
+        PLANE_ID,
+        PLANE_PROJECT,
+        "wi-14",
+        "APP-14",
+        "Ready for Spec",
+        IssueSpec::new(&format!("Fix auth {title_secret}"), "pm-user-1")
+            .labels(&[label_secret])
+            .body("Details."),
+    );
+    assert!(sim.run_until(STEPS, |s| reached(s, "wi-14", TrackerIntakeState::Drafting)));
+    let found = tracker_intake(&sim, "wi-14").unwrap();
+    assert!(!found.title.contains(title_secret), "{}", found.title);
+    assert!(found.title.contains("«secret:"), "{}", found.title);
+    let draft = sim.engine().spec_draft(found.draft_id.unwrap()).unwrap();
+    assert!(!draft.draft.draft.idea.contains(title_secret));
+    assert!(!draft.draft.draft.idea.contains(label_secret));
+    let draft_path = draft.draft.draft.path.clone().unwrap();
+    assert!(!draft_path.contains(title_secret));
+
+    sim.world.script_draft(vec![DraftTurn::Write {
+        path: draft_path,
+        bytes: draft_spec_bytes(),
+    }]);
+    assert!(sim.run_until(STEPS, |s| reached(
+        s,
+        "wi-14",
+        TrackerIntakeState::AwaitingApproval
+    )));
+
+    let cause = sim.engine().cause("human:operator:local");
+    sim.engine()
+        .remove_project(sim.project_id, "archived", true, &cause, None)
+        .unwrap();
+
+    let calls_before = sim
+        .world
+        .tracker_state_history(PLANE_ID, PLANE_PROJECT, "wi-14")
+        .len();
+    let comments_before = sim
+        .world
+        .tracker_item_comments(PLANE_ID, PLANE_PROJECT, "wi-14")
+        .len();
+    let now = sim.engine().now();
+    let mut batch = saka_store::Batch::new(now);
+    batch.jobs.push(saka_store::NewJob {
+        id: uuid::Uuid::from_u128(901),
+        job: saka_core::job::Job::new(
+            saka_core::job::JobKind::TrackerSyncState,
+            format!("{}:removed-test", found.id),
+            serde_json::json!({
+                "intake_id": found.id,
+                "saka_state": TrackerIntakeState::AwaitingApproval,
+                "target_state": "In Progress",
+            }),
+            now,
+        ),
+        project_id: Some(sim.project_id),
+        causation_id: None,
+        correlation_id: cause.correlation_id,
+    });
+    batch.jobs.push(saka_store::NewJob {
+        id: uuid::Uuid::from_u128(902),
+        job: saka_core::job::Job::new(
+            saka_core::job::JobKind::TrackerComment,
+            format!("{}:removed-comment", found.id),
+            serde_json::json!({
+                "comment_kind": "decision_confirm",
+                "intake_id": found.id,
+                "integration_id": PLANE_ID,
+                "container_id": PLANE_PROJECT,
+                "external_id": "wi-14",
+                "key": "removed-comment",
+                "body": "should not post",
+            }),
+            now,
+        ),
+        project_id: Some(sim.project_id),
+        causation_id: None,
+        correlation_id: cause.correlation_id,
+    });
+    sim.engine().store().commit(&batch).unwrap();
+
+    let first = sim.block_on(sim.engine().run_next_job()).unwrap().unwrap();
+    let second = sim.block_on(sim.engine().run_next_job()).unwrap().unwrap();
+    assert_eq!(first.result, saka_engine::JobResult::Skipped);
+    assert_eq!(second.result, saka_engine::JobResult::Skipped);
+    assert_eq!(
+        sim.world
+            .tracker_state_history(PLANE_ID, PLANE_PROJECT, "wi-14")
+            .len(),
+        calls_before
+    );
+    assert_eq!(
+        sim.world
+            .tracker_item_comments(PLANE_ID, PLANE_PROJECT, "wi-14")
+            .len(),
+        comments_before
+    );
+}

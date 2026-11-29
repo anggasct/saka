@@ -586,7 +586,71 @@ async fn webhook_rejects_missing_delivery_header_and_bad_signature_before_json_p
         .verify_webhook("plane", &[("X-Plane-Signature-256".into(), sig)], body)
         .unwrap_err();
     assert_eq!(missing_delivery.code, "webhook_malformed");
+    assert_eq!(missing_delivery.params["field"], "X-Plane-Delivery");
+
+    let unconfigured = Plane::new(
+        PlaneConfig {
+            api_url: format!("{}/api/v1", h.server.uri()),
+            web_url: "https://plane.test".into(),
+            workspace_slug: WORKSPACE.into(),
+            token_file: h._token_file.path().to_path_buf(),
+            webhook_secret: None,
+        },
+        Arc::new(FixedClock(Timestamp(NOW_MS))),
+    )
+    .unwrap();
+    let err = unconfigured.verify_webhook("plane", &[], body).unwrap_err();
+    assert_eq!(err.code, "webhook_not_configured");
     let _ = T1;
+}
+
+async fn redirects_are_not_followed_to_protect_api_key(h: &PlaneHarness) {
+    Mock::given(method("GET"))
+        .and(path(h.base_path("work-items/")))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("Location", "https://attacker.invalid/steal"),
+        )
+        .mount(&h.server)
+        .await;
+    let err = h
+        .plane
+        .list_items(
+            "plane",
+            PROJECT_ID,
+            &saka_ports::TrackerListQuery::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "tracker_request_failed");
+    assert_eq!(err.params["status"], 302);
+}
+
+async fn over_cap_listing_preserves_cursor_when_state_filter_drops_all_items(h: &PlaneHarness) {
+    let items: Vec<ListedItem> = (1..=101u64)
+        .map(|n| {
+            let mut item = ListedItem::numbered(n, T1 + n as i64);
+            item.state_name = "Backlog";
+            item
+        })
+        .collect();
+    h.mount_listing(&items).await;
+    let listing = h
+        .plane
+        .list_items(
+            "plane",
+            PROJECT_ID,
+            &saka_ports::TrackerListQuery {
+                updated_since: Timestamp(T1),
+                labels: Vec::new(),
+                state_names: vec!["Ready for Spec".into()],
+                cursor: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(listing.items.is_empty());
+    assert_eq!(listing.resume_from, Some(Timestamp(T1 + 100)));
+    assert_eq!(listing.next_cursor.as_deref(), Some("since:1767222000100"));
 }
 
 saka_testkit::tracker_conformance_suite!(
@@ -596,4 +660,6 @@ saka_testkit::tracker_conformance_suite!(
     stale_cached_state_refreshes_on_422_and_retries,
     attach_link_deduplicates_existing_url,
     webhook_rejects_missing_delivery_header_and_bad_signature_before_json_parse,
+    redirects_are_not_followed_to_protect_api_key,
+    over_cap_listing_preserves_cursor_when_state_filter_drops_all_items,
 );

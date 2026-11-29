@@ -325,3 +325,95 @@ fn post_approval_decision_returns_to_in_progress_and_inbox_answer_posts_confirma
         s.engine().spec(spec_id).unwrap().unwrap().spec.state == SpecState::Shipped
     }));
 }
+
+#[test]
+fn answering_one_mirror_keeps_awaiting_decision_while_another_mirror_remains_open() {
+    let mut sim = sim_with_decisions(vec![vec![question("Pick primary database?")]]);
+    sim.world.script_draft(vec![
+        DraftTurn::Nothing,
+        DraftTurn::Write {
+            path: "docs/specs/upload-storage-app-22.md".into(),
+            bytes: draft_spec_bytes(),
+        },
+    ]);
+    sim.world.open_tracker_item(
+        PLANE_ID,
+        PLANE_PROJECT,
+        "wi-22",
+        "APP-22",
+        "Ready for Spec",
+        IssueSpec::new("Upload storage", "pm-allowed").body("Database choice."),
+    );
+
+    assert!(sim.run_until(STEPS, |s| {
+        tracker_intake(s, "wi-22").is_some_and(|i| i.state == TrackerIntakeState::AwaitingDecision)
+            && !open_mirrors(s, "wi-22").is_empty()
+            && open_mirrors(s, "wi-22")[0].posted_at.is_some()
+    }));
+
+    let intake = tracker_intake(&sim, "wi-22").unwrap();
+    let first_mirror = open_mirrors(&sim, "wi-22").pop().unwrap();
+    let first_decision = sim
+        .engine()
+        .store()
+        .read(|c| saka_store::list::load_decision(c, first_mirror.decision_id))
+        .unwrap()
+        .unwrap()
+        .0;
+    let second_id = saka_core::ids::DecisionRequestId(uuid::Uuid::from_u128(999));
+    let second_session_id = uuid::Uuid::from_u128(998).to_string();
+    let now = sim.engine().now();
+    sim.engine()
+        .store()
+        .transact(|tx| {
+            tx.execute(
+                "INSERT INTO session (id, project_id, work_item_id, stage_run_id, spec_draft_id, spec_draft_attempt_id,
+                   environment_id, cli, account, state, runner_unit, socket_path, log_path, created_at, updated_at)
+                 SELECT ?1, project_id, work_item_id, stage_run_id, spec_draft_id, spec_draft_attempt_id,
+                   environment_id, cli, account, 'ended', runner_unit || '-2', socket_path || '-2', log_path || '-2', created_at, updated_at
+                   FROM session WHERE id = ?2",
+                [&second_session_id, &first_decision.session_id.to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO decision_request (id, project_id, session_id, owner, state, question, context, options, asked_at, expires_at)
+                 SELECT ?1, project_id, ?2, owner, 'asked', 'Second open question?', NULL, options, asked_at, expires_at
+                   FROM decision_request WHERE id = ?3",
+                [
+                    second_id.to_string(),
+                    second_session_id.clone(),
+                    first_decision.id.to_string(),
+                ],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let mut batch = saka_store::Batch::new(now);
+    batch.tracker_decision_mirrors.push(TrackerDecisionMirror {
+        decision_id: second_id,
+        intake_id: intake.id,
+        token: "D-ZZZZZZ".into(),
+        posted_comment_id: Some("comment:999".into()),
+        reply_signal_id: None,
+        reply_actor: None,
+        posted_at: Some(now),
+        answered_at: None,
+    });
+    sim.engine().store().commit(&batch).unwrap();
+
+    let cause = sim.engine().cause("human:operator:local");
+    sim.engine()
+        .answer_decision(first_mirror.decision_id, Some(0), None, &cause)
+        .unwrap();
+    assert_eq!(
+        tracker_intake(&sim, "wi-22").unwrap().state,
+        TrackerIntakeState::AwaitingDecision
+    );
+
+    sim.engine()
+        .answer_decision(second_id, Some(0), None, &cause)
+        .unwrap();
+    assert_eq!(
+        tracker_intake(&sim, "wi-22").unwrap().state,
+        TrackerIntakeState::Drafting
+    );
+}
