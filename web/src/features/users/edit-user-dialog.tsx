@@ -101,7 +101,7 @@ export function EditUserDialog({ user }: { user: User }) {
                 setDisplayName(event.target.value);
               }}
               autoComplete="off"
-              maxLength={120}
+              maxLength={80}
             />
           </div>
           <div className="space-y-1">

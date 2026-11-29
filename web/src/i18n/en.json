@@ -1895,7 +1895,7 @@
   "users.invite.title": "Invite a user",
   "users.invite.description": "Create a one-time invite code valid for 72 hours. Share it so they can register a passkey on the setup page.",
   "users.invite.handle": "Handle",
-  "users.invite.handleHint": "Lowercase letters, numbers, dots, underscores, or hyphens.",
+  "users.invite.handleHint": "Lowercase letters, numbers, underscores, or hyphens (2 to 40 characters).",
   "users.invite.displayName": "Display name",
   "users.invite.role": "Instance role",
   "users.invite.projects": "Initial project access",

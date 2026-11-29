@@ -1895,7 +1895,7 @@
   "users.invite.title": "Undang pengguna",
   "users.invite.description": "Buat kode undangan sekali pakai yang berlaku 72 jam. Bagikan agar mereka bisa mendaftarkan passkey di halaman setup.",
   "users.invite.handle": "Handle",
-  "users.invite.handleHint": "Huruf kecil, angka, titik, garis bawah, atau tanda hubung.",
+  "users.invite.handleHint": "Huruf kecil, angka, garis bawah, atau tanda hubung (2 sampai 40 karakter).",
   "users.invite.displayName": "Nama tampilan",
   "users.invite.role": "Peran instansi",
   "users.invite.projects": "Akses project awal",

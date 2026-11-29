@@ -501,6 +501,19 @@ pub fn record_pairing_failure(tx: &Transaction<'_>, id: PairingId) -> Result<()>
     Ok(())
 }
 
+pub fn consume_pairing(tx: &Transaction<'_>, id: PairingId, now: Timestamp) -> Result<()> {
+    let changed = tx.execute(
+        "UPDATE pairing_code SET used_at = ?2 WHERE id = ?1 AND used_at IS NULL AND expires_at > ?2",
+        params![id.to_string(), now.0],
+    )?;
+    if changed == 0 {
+        return Err(crate::StoreError::Corrupt(format!(
+            "pairing code {id} is not available to consume"
+        )));
+    }
+    Ok(())
+}
+
 fn check_pairing(
     tx: &Transaction<'_>,
     code_sha256: &str,

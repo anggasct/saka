@@ -248,6 +248,19 @@ fn invite_onboarding_scoping_and_membership_management() {
         "pairing_code_invalid",
     );
 
+    let bearer_reject = g.send(
+        post(
+            "/api/v1/auth/passkeys/register/start",
+            json!({ "name": "Bearer Hijack", "code": &alice_code }),
+        )
+        .bearer(&cli),
+    );
+    problem(
+        &bearer_reject,
+        StatusCode::BAD_REQUEST,
+        "pairing_code_invalid",
+    );
+
     let mut alice_tok = token(2);
     let alice_reg = register_passkey(&g, &mut alice_tok, Some(&alice_code), None, "Alice Key");
     assert_eq!(alice_reg.status, StatusCode::CREATED, "{}", alice_reg.text);

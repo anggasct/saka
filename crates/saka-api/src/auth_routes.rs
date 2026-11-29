@@ -295,6 +295,12 @@ pub async fn register_start(
     if !saka_core::identity::name_valid(&req.name) {
         return ApiError::validation("name", "invalid").into_response();
     }
+    if req.code.is_some() && caller.0.is_some() {
+        return ApiError::from(saka_engine::EngineError::Rejected(
+            saka_core::rejection::Rejection::PairingCodeInvalid,
+        ))
+        .into_response();
+    }
     let signed_in_user = caller
         .0
         .as_ref()
@@ -313,12 +319,6 @@ pub async fn register_start(
                     .into_response();
                 }
                 (None, Some(uid), user.id.0, user.handle, user.display_name)
-            }
-            (Some(_), Some(_)) => {
-                return ApiError::from(saka_engine::EngineError::Rejected(
-                    saka_core::rejection::Rejection::PairingCodeInvalid,
-                ))
-                .into_response();
             }
             (Some(code), None) => {
                 let claimed = tri!(engine.check_pairing_code(
@@ -355,7 +355,7 @@ pub async fn register_start(
                     display,
                 )
             }
-            (None, None) => {
+            (Some(_), Some(_)) | (None, None) => {
                 return ApiError::from(saka_engine::EngineError::Rejected(
                     saka_core::rejection::Rejection::PairingCodeInvalid,
                 ))

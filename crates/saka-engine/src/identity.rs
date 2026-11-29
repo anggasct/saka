@@ -636,14 +636,18 @@ impl Engine {
                 code: "invalid".into(),
             });
         }
-        let claimed = self.claim_pairing(code, &[PairingPurpose::Token])?;
         let _guard = self.locked()?;
+        let now = self.now();
+        let hash = digest(&normalize_code(code).unwrap_or_else(|| code.to_string()));
+        let claimed = self
+            .store
+            .transact(|tx| rows::peek_pairing(tx, &hash, &[PairingPurpose::Token], now))?
+            .ok_or(EngineError::Rejected(Rejection::PairingCodeInvalid))?;
         let user_id = match claimed.target_user_id {
             Some(uid) => uid,
             None => self.first_owner_id()?,
         };
         self.require_active_user(user_id)?;
-        let now = self.now();
         let token = self.device_token()?;
         let device = Device {
             id: DeviceId(self.new_id()),
@@ -666,6 +670,7 @@ impl Engine {
             pairing_id: Some(claimed.id),
         };
         let mut batch = Batch::new(now);
+        batch.consumed_pairings.push(claimed.id);
         self.push_event(&mut batch, &event, None, &cause, now);
         batch.new_devices.push(NewDevice {
             device: device.clone(),
@@ -880,16 +885,15 @@ impl Engine {
                         return Err(Rejection::UserHandleTaken.into());
                     }
                 }
-                let claimed = self
-                    .store
-                    .transact(|tx| rows::claim_pairing(tx, &hash, &purposes, now))?
-                    .ok_or(EngineError::Rejected(Rejection::PairingCodeInvalid))?;
-                Some(claimed)
+                Some(peeked)
             }
             None => None,
         };
         let pairing_id = claimed.as_ref().map(|c| c.id);
         let mut batch = Batch::new(now);
+        if let Some(pid) = pairing_id {
+            batch.consumed_pairings.push(pid);
+        }
         let user_id = match &claimed {
             Some(c) if c.purpose == PairingPurpose::Invite => {
                 let payload = c

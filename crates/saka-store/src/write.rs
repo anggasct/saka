@@ -206,6 +206,7 @@ pub struct Batch {
     pub new_devices: Vec<crate::identity::NewDevice>,
     pub revoked_devices: Vec<saka_core::ids::DeviceId>,
     pub new_pairings: Vec<crate::identity::NewPairing>,
+    pub consumed_pairings: Vec<saka_core::ids::PairingId>,
     pub new_credentials: Vec<crate::identity::NewCredential>,
     pub credential_logins: Vec<crate::identity::CredentialLogin>,
     pub revoked_credentials: Vec<saka_core::ids::CredentialId>,
@@ -520,6 +521,9 @@ pub(crate) fn write(
     }
     for p in &b.new_pairings {
         crate::identity::insert_pairing(tx, p, b.now)?;
+    }
+    for id in &b.consumed_pairings {
+        crate::identity::consume_pairing(tx, *id, b.now)?;
     }
     for d in &b.new_devices {
         crate::identity::insert_device(tx, d)?;
