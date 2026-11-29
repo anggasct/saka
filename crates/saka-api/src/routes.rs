@@ -16,13 +16,13 @@ pub mod deployments;
 pub mod drafts;
 pub mod inbox;
 pub mod incidents;
-pub mod issue_intakes;
 pub mod operations;
 pub mod projects;
 pub mod sessions;
 pub mod specs;
 pub mod system;
 pub mod tasks;
+pub mod tracker_intakes;
 pub mod user_links;
 
 use std::time::Duration;

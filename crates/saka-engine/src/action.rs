@@ -26,6 +26,7 @@ pub enum Produced<'a> {
     Taken(&'a Task, bool),
     Draft(&'a Draft),
     IssueIntake(&'a crate::issue_intake::IssueIntakeView),
+    TrackerIntake(&'a crate::tracker_intake::TrackerIntakeView),
     Permission(&'a PermissionView),
     Decision(&'a DecisionView),
     Session(&'a Session),

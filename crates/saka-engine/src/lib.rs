@@ -105,6 +105,7 @@ pub use saka_store::list::{
 };
 pub use saka_store::read::{RunOf, TimelineCursor, TimelinePage};
 pub use secrets::SecretInfo;
+pub use tracker_intake::{CreateTrackerIntake, TrackerIntakeView};
 pub use tracker_scan::TrackerScanReport;
 pub use views::{
     AccountView, ActiveSessionView, BudgetView, DecisionView, DependencyView, Paged,

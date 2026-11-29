@@ -484,54 +484,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/api/v1/issue-intakes/{intake_id}": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get: operations["get_issue_intake"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/api/v1/issue-intakes/{intake_id}/actions/dismiss": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    post: operations["dismiss_issue_intake"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/api/v1/issue-intakes/{intake_id}/actions/retry": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    post: operations["retry_issue_intake"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/api/v1/meta": {
     parameters: {
       query?: never;
@@ -852,22 +804,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/api/v1/projects/{project_id}/issue-intakes": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get: operations["list_issue_intakes"];
-    put?: never;
-    post: operations["create_issue_intake"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/api/v1/projects/{project_id}/permission-rules": {
     parameters: {
       query?: never;
@@ -990,6 +926,22 @@ export interface paths {
     get: operations["list_specs"];
     put?: never;
     post: operations["add_spec"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/projects/{project_id}/tracker-intakes": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations["list_tracker_intakes"];
+    put?: never;
+    post: operations["create_tracker_intake"];
     delete?: never;
     options?: never;
     head?: never;
@@ -1380,6 +1332,54 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/tracker-intakes/{intake_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations["get_tracker_intake"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/tracker-intakes/{intake_id}/actions/dismiss": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["dismiss_tracker_intake"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/tracker-intakes/{intake_id}/actions/retry": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["retry_tracker_intake"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/usage-records": {
     parameters: {
       query?: never;
@@ -1684,6 +1684,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/hooks/tracker/{integration_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["receive_tracker"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/metrics": {
     parameters: {
       query?: never;
@@ -1952,15 +1968,6 @@ export interface components {
       /** @description Path relative to the workspace repo root. */
       path: string;
     };
-    CreateIssueIntakeBody: {
-      /**
-       * Format: int64
-       * @description The issue number in the repo (GitHub issue number, GitLab issue iid). A pull request number is refused.
-       */
-      number: number;
-      /** @description The repo binding name in `saka.toml`; required when the project has more than one repo. */
-      repo?: string | null;
-    };
     CreateSpecDraftBody: {
       /** @description Up to 16 distinct markdown docs the architect reads first (project folder for `new`/`revise`, any path in the workspace repo for `none`). */
       context_paths?: string[];
@@ -1976,6 +1983,14 @@ export interface components {
       path?: string | null;
       /** @description `new` (default), `revise`, or `none`: `revise` needs `path` to exist on the base branch; `none` requires `mode = session` and no `path` or `kind`. */
       target_kind?: string | null;
+    };
+    CreateTrackerIntakeBody: {
+      /** @description Optional container id or repo binding name; required when using `[workflow.issue]` with multiple repos. */
+      container_id?: string | null;
+      /** @description The native item identifier in the tracker (for example a Plane work-item UUID or GitHub/GitLab issue number). */
+      external_id: string;
+      /** @description Optional tracker integration id; defaults to the project's `[workflow.tracker]` or bound repo integration. */
+      integration_id?: string | null;
     };
     /** @enum {string} */
     Decision: "allow" | "deny";
@@ -2198,8 +2213,8 @@ export interface components {
       /** Format: int32 */
       warn: number;
     };
-    DismissIssueIntakeBody: {
-      /** @description At most 500 characters; posted on the issue with the "not planned" comment. */
+    DismissTrackerIntakeBody: {
+      /** @description At most 500 characters; posted on the tracker item with the dismissed comment. */
       reason?: string | null;
     };
     DocsChangeRequest: {
@@ -2662,62 +2677,6 @@ export interface components {
       done_when: string[];
       regression: string[];
     };
-    IssueIntake: {
-      /** @description The login of the user with write access, or the operator, who started it. */
-      actor: string;
-      /** @description `label | comment | author | operator`: what started the intake. */
-      cause: string;
-      created_at: string;
-      draft?: components["schemas"]["IssueIntakeDraft"] | null;
-      failure?: components["schemas"]["Failure"] | null;
-      /** Format: uuid */
-      id: string;
-      issue: components["schemas"]["IssueIntakeIssue"];
-      /** @description `feature | bugfix | refactor | chore | security_patch` */
-      kind: string;
-      /** @description `bugfix` (a quick spec from the issue) or `draft` (the architect writes the spec). */
-      lane: string;
-      /** Format: uuid */
-      project_id: string;
-      repo: components["schemas"]["IssueIntakeRepo"];
-      /**
-       * Format: int32
-       * @description Manual retries so far, at most 3.
-       */
-      retries: number;
-      spec?: components["schemas"]["IssueIntakeSpec"] | null;
-      /** @description `accepted | drafting | awaiting_approval | approved | in_progress | done | dismissed | closed | failed` */
-      state: string;
-      updated_at: string;
-    };
-    IssueIntakeDraft: {
-      /** Format: uuid */
-      id: string;
-      /** @description The draft state, as in `SpecDraft.state`. */
-      state: string;
-    };
-    IssueIntakeIssue: {
-      author: string;
-      /** Format: int64 */
-      number: number;
-      /** @description One line, at most 120 characters, control characters removed. */
-      title: string;
-      url: string;
-    };
-    IssueIntakeRepo: {
-      full_name: string;
-      /** Format: uuid */
-      id: string;
-      /** @description The binding name in `saka.toml`. */
-      name: string;
-    };
-    IssueIntakeSpec: {
-      /** Format: uuid */
-      id: string;
-      path: string;
-      /** @description `draft | ready | approved | shipped | withdrawn` */
-      state: string;
-    };
     IssueWorkflow: {
       bugfix?: components["schemas"]["IssueBugfixCommands"] | null;
       /** @description The kind of an issue with no kind label. */
@@ -2996,38 +2955,6 @@ export interface components {
       next_cursor?: string | null;
     };
     /** @description A list page. */
-    Page_IssueIntake: {
-      items: {
-        /** @description The login of the user with write access, or the operator, who started it. */
-        actor: string;
-        /** @description `label | comment | author | operator`: what started the intake. */
-        cause: string;
-        created_at: string;
-        draft?: components["schemas"]["IssueIntakeDraft"] | null;
-        failure?: components["schemas"]["Failure"] | null;
-        /** Format: uuid */
-        id: string;
-        issue: components["schemas"]["IssueIntakeIssue"];
-        /** @description `feature | bugfix | refactor | chore | security_patch` */
-        kind: string;
-        /** @description `bugfix` (a quick spec from the issue) or `draft` (the architect writes the spec). */
-        lane: string;
-        /** Format: uuid */
-        project_id: string;
-        repo: components["schemas"]["IssueIntakeRepo"];
-        /**
-         * Format: int32
-         * @description Manual retries so far, at most 3.
-         */
-        retries: number;
-        spec?: components["schemas"]["IssueIntakeSpec"] | null;
-        /** @description `accepted | drafting | awaiting_approval | approved | in_progress | done | dismissed | closed | failed` */
-        state: string;
-        updated_at: string;
-      }[];
-      next_cursor?: string | null;
-    };
-    /** @description A list page. */
     Page_PermissionRequest: {
       items: {
         answer_source?: string | null;
@@ -3190,6 +3117,45 @@ export interface components {
         version: number;
         /** @description Only while `queued`: an architect slot or an agent account window. Empty in action responses. */
         waiting_on: components["schemas"]["WaitingOn"][];
+      }[];
+      next_cursor?: string | null;
+    };
+    /** @description A list page. */
+    Page_TrackerIntake: {
+      items: {
+        /** @description The actor with write access, or the operator, who started it. */
+        actor: string;
+        /** @description `state | label | comment | author | operator`: what started the intake. */
+        cause: string;
+        container_id: string;
+        created_at: string;
+        /** @description Decision requests mirrored to comments on this tracker item. */
+        decision_mirrors: components["schemas"]["TrackerDecisionMirror"][];
+        draft?: components["schemas"]["TrackerIntakeDraft"] | null;
+        failure?: components["schemas"]["Failure"] | null;
+        /** Format: uuid */
+        id: string;
+        integration_id: string;
+        item: components["schemas"]["TrackerIntakeItem"];
+        /** @description `feature | bugfix | refactor | chore | security_patch` */
+        kind: string;
+        /** @description `bugfix` (a quick spec from the item) or `draft` (the architect writes the spec). */
+        lane: string;
+        /** Format: uuid */
+        project_id: string;
+        provider: string;
+        repo?: components["schemas"]["TrackerIntakeRepo"] | null;
+        /**
+         * Format: int32
+         * @description Manual retries so far, at most 3.
+         */
+        retries: number;
+        spec?: components["schemas"]["TrackerIntakeSpec"] | null;
+        /** @description `accepted | drafting | awaiting_decision | awaiting_approval | approved | in_progress | in_review | done | dismissed | closed | failed` */
+        state: string;
+        /** @description Last tracker state name pushed by Saka via `state_map`; `null` if never synced. */
+        synced_state?: string | null;
+        updated_at: string;
       }[];
       next_cursor?: string | null;
     };
@@ -3713,13 +3679,13 @@ export interface components {
     RequiredReason: {
       reason: string;
     };
-    RetryIssueIntakeBody: Record<string, never>;
     RetrySpecDraftBody: {
       /** @description 1 to 4000 characters, sent to the architect in the packet of the new attempt. */
       note?: string | null;
       /** @description 1 to 500 characters. */
       reason: string;
     };
+    RetryTrackerIntakeBody: Record<string, never>;
     ReturnBody: {
       /** @description 1 to 500 characters. */
       reason: string;
@@ -4341,6 +4307,116 @@ export interface components {
       tool: string;
       version: string;
     };
+    TrackerDecisionMirror: {
+      answered_at?: string | null;
+      /** Format: uuid */
+      decision_id: string;
+      posted_at?: string | null;
+      posted_comment_id?: string | null;
+      reply_actor?: string | null;
+      /** @description Decision mirror token such as `D-7K3M9Q`. */
+      token: string;
+    };
+    TrackerIntake: {
+      /** @description The actor with write access, or the operator, who started it. */
+      actor: string;
+      /** @description `state | label | comment | author | operator`: what started the intake. */
+      cause: string;
+      container_id: string;
+      created_at: string;
+      /** @description Decision requests mirrored to comments on this tracker item. */
+      decision_mirrors: components["schemas"]["TrackerDecisionMirror"][];
+      draft?: components["schemas"]["TrackerIntakeDraft"] | null;
+      failure?: components["schemas"]["Failure"] | null;
+      /** Format: uuid */
+      id: string;
+      integration_id: string;
+      item: components["schemas"]["TrackerIntakeItem"];
+      /** @description `feature | bugfix | refactor | chore | security_patch` */
+      kind: string;
+      /** @description `bugfix` (a quick spec from the item) or `draft` (the architect writes the spec). */
+      lane: string;
+      /** Format: uuid */
+      project_id: string;
+      provider: string;
+      repo?: components["schemas"]["TrackerIntakeRepo"] | null;
+      /**
+       * Format: int32
+       * @description Manual retries so far, at most 3.
+       */
+      retries: number;
+      spec?: components["schemas"]["TrackerIntakeSpec"] | null;
+      /** @description `accepted | drafting | awaiting_decision | awaiting_approval | approved | in_progress | in_review | done | dismissed | closed | failed` */
+      state: string;
+      /** @description Last tracker state name pushed by Saka via `state_map`; `null` if never synced. */
+      synced_state?: string | null;
+      updated_at: string;
+    };
+    TrackerIntakeDraft: {
+      /** Format: uuid */
+      id: string;
+      /** @description The draft state, as in `SpecDraft.state`. */
+      state: string;
+    };
+    TrackerIntakeItem: {
+      author: string;
+      /** @description Human-readable tracker key such as `APP-12` or `#42`. */
+      display_key: string;
+      external_id: string;
+      /** @description One line, at most 120 characters, control characters removed and secrets redacted. */
+      title: string;
+      url: string;
+    };
+    TrackerIntakeRepo: {
+      full_name: string;
+      /** Format: uuid */
+      id: string;
+      /** @description The binding name in `saka.toml`. */
+      name: string;
+    };
+    TrackerIntakeSpec: {
+      /** Format: uuid */
+      id: string;
+      path: string;
+      /** @description `draft | ready | approved | shipped | withdrawn` */
+      state: string;
+    };
+    TrackerWorkflow: {
+      /** @description Optional allow-list of tracker actor identifiers permitted to trigger intake or reply to decisions. */
+      allowed_actors: string[];
+      bugfix?: components["schemas"]["IssueBugfixCommands"] | null;
+      /** @description Project or container identifier in the tracker. */
+      container_id: string;
+      /** @description The kind of an item with no kind label. */
+      default_kind: string;
+      /** @description An item carrying any of these labels is skipped. */
+      exclude_labels: string[];
+      /** @description Whether confidential items are taken. */
+      include_confidential: boolean;
+      /** @description Configured `[[tracker]]` or `[[scm]]` integration id. */
+      integration_id: string;
+      /** @description Label (lower case) to work kind (`feature | bugfix | refactor | chore | security_patch`). */
+      kind_labels: {
+        [key: string]: string;
+      };
+      /** @description An item is a candidate only when it carries all of these labels; empty requires none. */
+      labels: string[];
+      /**
+       * Format: int32
+       * @description How many intakes that wait for approval a project holds at most (`1..=100`).
+       */
+      max_open: number;
+      /** @description Map of Saka intake state (`drafting`, `awaiting_decision`, `awaiting_approval`, `in_progress`, `in_review`, `done`, `dismissed`) to native tracker state name. */
+      state_map: {
+        [key: string]: string;
+      };
+      /** @description `state | label | auto` */
+      trigger: string;
+      /** @description The label a user with write access sets to start an intake when `trigger = "label"`. */
+      trigger_label: string;
+      /** @description The tracker state name that starts an intake when `trigger = "state"`. */
+      trigger_state?: string | null;
+    };
     UsageRecord: {
       /** @description `<cli>:<account name>` */
       account: string;
@@ -4455,6 +4531,16 @@ export interface components {
           /** @enum {string} */
           kind: "architect_slot";
         };
+    WebhookAccepted: {
+      /**
+       * Format: int32
+       * @description Change requests refreshed by this delivery; for `duplicate`, the count from the first receipt.
+       */
+      change_requests: number;
+      delivery_id: string;
+      /** @description `refreshed`, `ignored`, or `duplicate`. */
+      outcome: string;
+    };
     WorkItem: {
       admitted_at?: string | null;
       /**
@@ -4625,6 +4711,7 @@ export interface components {
       spec: boolean;
       /** @description The stages in pipeline order, each with its trigger. */
       stages: components["schemas"]["WorkflowStage"][];
+      tracker?: components["schemas"]["TrackerWorkflow"] | null;
     };
     WorkflowEntry: {
       /** @description A pull request matches when its author is any of these logins; empty matches all. */
@@ -5632,107 +5719,6 @@ export interface operations {
       };
     };
   };
-  get_issue_intake: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        intake_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["IssueIntake"];
-        };
-      };
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
-  dismiss_issue_intake: {
-    parameters: {
-      query?: never;
-      header: {
-        /** @description 1 to 128 printable ASCII characters */
-        "Idempotency-Key": string;
-      };
-      path: {
-        intake_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["DismissIssueIntakeBody"];
-      };
-    };
-    responses: {
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["IssueIntake"];
-        };
-      };
-      "4XX": {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
-  retry_issue_intake: {
-    parameters: {
-      query?: never;
-      header: {
-        /** @description 1 to 128 printable ASCII characters */
-        "Idempotency-Key": string;
-      };
-      path: {
-        intake_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["RetryIssueIntakeBody"];
-      };
-    };
-    responses: {
-      202: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["IssueIntake"];
-        };
-      };
-      "4XX": {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
   meta: {
     parameters: {
       query?: never;
@@ -6646,84 +6632,6 @@ export interface operations {
       };
     };
   };
-  list_issue_intakes: {
-    parameters: {
-      query?: {
-        /** @description One or more of `accepted, drafting, awaiting_approval, approved, in_progress, done, dismissed, closed, failed`, comma-separated. */
-        state?: string;
-        cursor?: string;
-        limit?: number;
-      };
-      header?: never;
-      path: {
-        project_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["Page_IssueIntake"];
-        };
-      };
-      "4XX": {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
-  create_issue_intake: {
-    parameters: {
-      query?: never;
-      header: {
-        /** @description 1 to 128 printable ASCII characters */
-        "Idempotency-Key": string;
-      };
-      path: {
-        project_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["CreateIssueIntakeBody"];
-      };
-    };
-    responses: {
-      201: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["IssueIntake"];
-        };
-      };
-      502: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      "4XX": {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
   list_permission_rules: {
     parameters: {
       query?: never;
@@ -7152,6 +7060,86 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["Spec"];
+        };
+      };
+      502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      "4XX": {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  list_tracker_intakes: {
+    parameters: {
+      query?: {
+        /** @description One or more of `accepted, drafting, awaiting_decision, awaiting_approval, approved, in_progress, in_review, done, dismissed, closed, failed`, comma-separated. */
+        state?: string;
+        /** @description Optional tracker integration id filter. */
+        integration_id?: string;
+        cursor?: string;
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        project_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Page_TrackerIntake"];
+        };
+      };
+      "4XX": {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  create_tracker_intake: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description 1 to 128 printable ASCII characters */
+        "Idempotency-Key": string;
+      };
+      path: {
+        project_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateTrackerIntakeBody"];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TrackerIntake"];
         };
       };
       502: {
@@ -8042,6 +8030,107 @@ export interface operations {
       };
     };
   };
+  get_tracker_intake: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        intake_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TrackerIntake"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  dismiss_tracker_intake: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description 1 to 128 printable ASCII characters */
+        "Idempotency-Key": string;
+      };
+      path: {
+        intake_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DismissTrackerIntakeBody"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TrackerIntake"];
+        };
+      };
+      "4XX": {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  retry_tracker_intake: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description 1 to 128 printable ASCII characters */
+        "Idempotency-Key": string;
+      };
+      path: {
+        intake_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RetryTrackerIntakeBody"];
+      };
+    };
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TrackerIntake"];
+        };
+      };
+      "4XX": {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   list_usage_records: {
     parameters: {
       query?: {
@@ -8718,6 +8807,41 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["IncidentDelivery"];
+        };
+      };
+      "4XX": {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  receive_tracker: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The configured tracker integration id */
+        integration_id: string;
+      };
+      cookie?: never;
+    };
+    /** @description The raw webhook body from the tracker */
+    requestBody: {
+      content: {
+        "application/json": string;
+      };
+    };
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebhookAccepted"];
         };
       };
       "4XX": {

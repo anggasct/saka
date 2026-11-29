@@ -3531,7 +3531,7 @@ fn spec_session_and_draft_message_commit_and_discard_run_a_conversation() {
 }
 
 #[test]
-fn issue_commands_take_issues_in_list_them_and_turn_them_down() {
+fn tracker_commands_take_items_in_list_them_and_turn_them_down() {
     let mut text = saka_toml("shop", &[repo_entry("shop", SHOP_REPO, "")]);
     text.push_str(
         "\n[workflow.issue]\n\n[workflow.issue.bugfix]\ndone_when = [\"cargo test\"]\nregression = [\"cargo test bug\"]\n",
@@ -3549,7 +3549,7 @@ fn issue_commands_take_issues_in_list_them_and_turn_them_down() {
     );
     let server = serve(&sim);
 
-    let taken = saka(&server, &["--json", "issue", "intake", "shop", "1"]);
+    let taken = saka(&server, &["--json", "tracker", "intake", "shop", "1"]);
     assert_eq!(
         code(&taken),
         0,
@@ -3559,13 +3559,13 @@ fn issue_commands_take_issues_in_list_them_and_turn_them_down() {
     let id = json(&taken)["id"].as_str().unwrap().to_string();
     assert_eq!(json(&taken)["lane"], "bugfix");
 
-    let again = saka(&server, &["issue", "intake", "shop", "1"]);
+    let again = saka(&server, &["tracker", "intake", "shop", "1"]);
     assert_eq!(code(&again), 4, "409 intake_active");
     assert!(String::from_utf8_lossy(&again.stderr).contains("intake_active"));
-    let missing = saka(&server, &["issue", "intake", "shop", "77"]);
+    let missing = saka(&server, &["tracker", "intake", "shop", "77"]);
     assert_eq!(code(&missing), 1, "404 issue_not_found");
 
-    let listed = saka(&server, &["issue", "list", "shop"]);
+    let listed = saka(&server, &["tracker", "list", "shop"]);
     assert_eq!(code(&listed), 0);
     assert!(
         stdout(&listed).contains(&format!(
@@ -3576,20 +3576,20 @@ fn issue_commands_take_issues_in_list_them_and_turn_them_down() {
     );
     let machine = saka(
         &server,
-        &["--json", "issue", "list", "shop", "--state", "accepted"],
+        &["--json", "tracker", "list", "shop", "--state", "accepted"],
     );
     assert_eq!(json(&machine)["items"].as_array().unwrap().len(), 1);
     let none = saka(
         &server,
-        &["--json", "issue", "list", "shop", "--state", "done"],
+        &["--json", "tracker", "list", "shop", "--state", "done"],
     );
     assert!(json(&none)["items"].as_array().unwrap().is_empty());
 
-    let retry = saka(&server, &["issue", "retry", &id]);
+    let retry = saka(&server, &["tracker", "retry", &id]);
     assert_eq!(code(&retry), 4, "409 intake_not_failed");
     let dismissed = saka(
         &server,
-        &["--json", "issue", "dismiss", &id, "--reason", "duplicate"],
+        &["--json", "tracker", "dismiss", &id, "--reason", "duplicate"],
     );
     assert_eq!(
         code(&dismissed),
@@ -3598,10 +3598,61 @@ fn issue_commands_take_issues_in_list_them_and_turn_them_down() {
         String::from_utf8_lossy(&dismissed.stderr)
     );
     assert_eq!(json(&dismissed)["state"], "dismissed");
-    let twice = saka(&server, &["issue", "dismiss", &id]);
+    let twice = saka(&server, &["tracker", "dismiss", &id]);
     assert_eq!(code(&twice), 4, "409 intake_closed");
-    let unknown = saka(&server, &["issue", "list", "nope"]);
+    let unknown = saka(&server, &["tracker", "list", "nope"]);
     assert_eq!(code(&unknown), 1);
+
+    let mut plane_toml = saka_toml("shop", &[repo_entry("shop", SHOP_REPO, "")]);
+    plane_toml.push_str(
+        "\n[workflow.tracker]\nintegration_id = \"plane\"\ncontainer_id = \"proj-1\"\ntrigger = \"state\"\ntrigger_state = \"Ready for Spec\"\n",
+    );
+    let mut plane_cfg = SimConfig::default();
+    plane_cfg.trackers.push(saka_engine::TrackerIntegration {
+        id: "plane".into(),
+        provider: "plane".into(),
+        allowed_actors: Vec::new(),
+        poll_interval_ms: 15_000,
+    });
+    let plane_sim = Sim::multi_repo(
+        plane_cfg,
+        &Layout {
+            saka_toml: plane_toml,
+            ..Layout::default()
+        },
+    );
+    plane_sim.world.open_tracker_item(
+        "plane",
+        "proj-1",
+        "wi-12",
+        "APP-12",
+        "Backlog",
+        saka_testkit::IssueSpec::new("Export CSV", "pm-1").body("Needs CSV."),
+    );
+    let plane_server = serve(&plane_sim);
+    let taken_plane = saka(
+        &plane_server,
+        &["--json", "tracker", "intake", "shop", "wi-12"],
+    );
+    assert_eq!(
+        code(&taken_plane),
+        0,
+        "{}",
+        String::from_utf8_lossy(&taken_plane.stderr)
+    );
+    assert_eq!(json(&taken_plane)["item"]["display_key"], "APP-12");
+    let filtered = saka(
+        &plane_server,
+        &[
+            "--json",
+            "tracker",
+            "list",
+            "shop",
+            "--integration",
+            "plane",
+        ],
+    );
+    assert_eq!(json(&filtered)["items"].as_array().unwrap().len(), 1);
 }
 
 #[test]

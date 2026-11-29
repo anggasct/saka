@@ -18,7 +18,10 @@ export function DeliveryPage() {
   const failed = projects.error ?? specs.find((s) => s.error)?.error ?? null;
   const anySpec = specs.some((s) => (s.data ?? []).length > 0);
   const takesOtherEntries = (projects.data ?? []).some(
-    (p) => p.workflow.change_request != null || p.workflow.issue != null,
+    (p) =>
+      p.workflow.change_request != null ||
+      p.workflow.issue != null ||
+      p.workflow.tracker != null,
   );
 
   const retry = () => {

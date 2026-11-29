@@ -7,7 +7,9 @@ use saka_core::issue_text::{CommentEvent, CommentFacts};
 use saka_core::job::{Job, JobKind};
 use saka_core::model::Project;
 use saka_core::rejection::Rejection;
-use saka_core::tracker_intake::{self, NewTrackerIntake, TrackerInput, TrackerIntake};
+use saka_core::tracker_intake::{
+    self, NewTrackerIntake, TrackerDecisionMirror, TrackerInput, TrackerIntake,
+};
 use saka_core::tracker_text::{
     TrackerItemFacts, architect_idea, clean_body, clean_title, quick_description,
 };
@@ -21,12 +23,15 @@ use saka_ports::{
     TrackerItemRef, TrackerItemSummary,
 };
 use saka_spec::{Locale, QuickSpec, quick_slug};
+use saka_store::list::Page;
 use saka_store::tracker_intake as rows;
 use saka_store::{Batch, ClaimedJob, TaskSet, read};
 use serde_json::{Value, json};
 
-use crate::issue_intake::failure_of;
+use crate::action::{Action, Produced};
+use crate::issue_intake::{Incoming, IssueDraftView, IssueRepoView, IssueSpecView, failure_of};
 use crate::quick::QuickRequest;
+use crate::views::{Paged, paged, probe};
 use crate::worker::{Effect, Execution, field, internal};
 use crate::{Cause, Engine, EngineError, NewSpecDraft, Result};
 
@@ -36,6 +41,8 @@ const UNTITLED: &str = "(untitled)";
 const URL_MAX: usize = 2048;
 const AUTHOR_MAX: usize = 255;
 const SLUG_MAX: usize = 63;
+const EXTERNAL_ID_MAX: usize = 128;
+const DISMISS_SPEC: &str = "tracker intake dismissed";
 const CLOSED_SPEC: &str = "tracker item closed";
 
 fn tracker_spec_path(project: &Project, kind: WorkKind, title: &str, display_key: &str) -> String {
@@ -87,6 +94,54 @@ pub(crate) struct IncomingTrackerItem<'a> {
     pub actor: String,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackerIntakeView {
+    pub intake: TrackerIntake,
+    pub repo: Option<IssueRepoView>,
+    pub spec: Option<IssueSpecView>,
+    pub draft: Option<IssueDraftView>,
+    pub decision_mirrors: Vec<TrackerDecisionMirror>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CreateTrackerIntake<'a> {
+    pub integration_id: Option<&'a str>,
+    pub container_id: Option<&'a str>,
+    pub external_id: &'a str,
+}
+
+fn tracker_view_of(
+    project: &Project,
+    intake: TrackerIntake,
+    links: rows::TrackerIntakeLinks,
+) -> TrackerIntakeView {
+    let repo = links.repo.map(|repo| IssueRepoView {
+        id: repo.id,
+        name: project
+            .repos
+            .iter()
+            .find(|r| r.repo_id == repo.id)
+            .map_or_else(|| repo.full_name.clone(), |r| r.name.clone()),
+        full_name: repo.full_name,
+    });
+    let spec = links.spec.map(|s| IssueSpecView {
+        id: s.id,
+        path: s.path,
+        state: s.state,
+    });
+    let draft = intake
+        .draft_id
+        .zip(links.draft)
+        .map(|(id, state)| IssueDraftView { id, state });
+    TrackerIntakeView {
+        intake,
+        repo,
+        spec,
+        draft,
+        decision_mirrors: links.decision_mirrors,
+    }
+}
+
 impl Engine {
     pub fn tracker_intakes_of_project(&self, project_id: ProjectId) -> Result<Vec<TrackerIntake>> {
         Ok(self.store.read(|c| rows::of_project(c, project_id))?)
@@ -94,6 +149,326 @@ impl Engine {
 
     pub fn tracker_intake(&self, id: IssueIntakeId) -> Result<Option<TrackerIntake>> {
         Ok(self.store.read(|c| rows::load(c, id))?)
+    }
+
+    pub fn tracker_intakes(
+        &self,
+        project: ProjectId,
+        states: &[String],
+        integration_id: Option<&str>,
+        page: &Page,
+    ) -> Result<Paged<TrackerIntakeView>> {
+        let (project, found) = self.store.read(|c| {
+            let Some(project) = read::load_project(c, project)? else {
+                return Ok((None, Vec::new()));
+            };
+            let found = rows::tracker_intakes(c, project.id, states, integration_id, &probe(page))?;
+            Ok((Some(project), found))
+        })?;
+        let project = project.ok_or(Rejection::NotFound)?;
+        let found = paged(found, page, |(_, key)| *key);
+        let next = found.next;
+        let items = self.store.read(|c| {
+            found
+                .items
+                .into_iter()
+                .map(|(intake, _)| {
+                    let links = rows::tracker_intake_links(c, &intake)?;
+                    Ok(tracker_view_of(&project, intake, links))
+                })
+                .collect::<saka_store::Result<Vec<_>>>()
+        })?;
+        Ok(Paged { items, next })
+    }
+
+    pub fn tracker_intake_view(&self, id: IssueIntakeId) -> Result<TrackerIntakeView> {
+        self.store
+            .read(|c| {
+                let Some(intake) = rows::load(c, id)? else {
+                    return Ok(None);
+                };
+                let Some(project) = read::load_project(c, intake.project_id)? else {
+                    return Ok(None);
+                };
+                let links = rows::tracker_intake_links(c, &intake)?;
+                Ok(Some(tracker_view_of(&project, intake, links)))
+            })?
+            .ok_or(EngineError::Rejected(Rejection::NotFound))
+    }
+
+    fn finish_tracker_action(
+        &self,
+        id: IssueIntakeId,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<TrackerIntakeView> {
+        let view = self.tracker_intake_view(id)?;
+        if let Some(action) = action {
+            let reply = (action.respond)(Produced::TrackerIntake(&view));
+            let mut batch = Batch::new(self.now());
+            batch.action =
+                Some(action.record(self, cause, Some(view.intake.project_id), Some(id.0), reply));
+            self.commit(&batch)?;
+        }
+        Ok(view)
+    }
+
+    fn tracker_provider_name(&self, integration_id: &str) -> String {
+        if let Some(t) = self.cfg.trackers.iter().find(|t| t.id == integration_id) {
+            return t.provider.clone();
+        }
+        if let Some(i) = self
+            .cfg
+            .integrations
+            .iter()
+            .find(|i| i.id == integration_id)
+        {
+            return i.provider.clone();
+        }
+        "tracker".into()
+    }
+
+    fn check_tracker_dismiss(&self, intake: &TrackerIntake) -> Result<()> {
+        let mut ids = IdsSource(&*self.ports.ids);
+        let mut ctx = Ctx {
+            now: self.now(),
+            ids: &mut ids,
+        };
+        tracker_intake::decide(
+            Some(intake),
+            TrackerInput::Dismiss { reason: None },
+            &mut ctx,
+        )?;
+        Ok(())
+    }
+
+    pub async fn create_tracker_intake_with(
+        &self,
+        project_id: ProjectId,
+        req: CreateTrackerIntake<'_>,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<TrackerIntakeView> {
+        let external_id = req.external_id.trim();
+        if external_id.is_empty()
+            || external_id.chars().count() > EXTERNAL_ID_MAX
+            || external_id.chars().any(char::is_control)
+        {
+            return Err(crate::register::invalid("external_id", "invalid"));
+        }
+        let project = self.require_active_project(project_id)?;
+        if let Some(entry) = project.workflow.tracker.clone() {
+            if let Some(given) = req.integration_id
+                && given != entry.integration_id
+            {
+                return Err(crate::register::invalid("integration_id", "unknown"));
+            }
+            if let Some(given) = req.container_id
+                && given != entry.container_id
+            {
+                return Err(crate::register::invalid("container_id", "unknown"));
+            }
+            let item_ref = TrackerItemRef {
+                integration_id: entry.integration_id.clone(),
+                container_id: entry.container_id.clone(),
+                external_id: external_id.to_string(),
+            };
+            let item = self.ports.tracker.get_item(&item_ref).await.map_err(|e| {
+                match e.code.as_str() {
+                    ERR_TRACKER_ITEM_NOT_FOUND | "issue_not_found" => {
+                        EngineError::Rejected(Rejection::IssueNotFound)
+                    }
+                    "issue_is_change_request" => {
+                        crate::register::invalid("external_id", "is_change_request")
+                    }
+                    _ => EngineError::Port(e),
+                }
+            })?;
+            if item.summary.state_closed {
+                return Err(crate::register::invalid("external_id", "closed"));
+            }
+            let provider = self.tracker_provider_name(&entry.integration_id);
+            let id = {
+                let _guard = self.locked()?;
+                if let Some(live) = self.store.read(|c| {
+                    rows::live_for_item(c, &entry.integration_id, &entry.container_id, external_id)
+                })? {
+                    return Err(Rejection::IntakeActive { intake_id: live.id }.into());
+                }
+                let mut batch = Batch::new(self.now());
+                let created = self.accept_tracker_item(
+                    &mut batch,
+                    &entry,
+                    &project,
+                    IncomingTrackerItem {
+                        integration_id: &entry.integration_id,
+                        provider: &provider,
+                        container_id: &entry.container_id,
+                        repo_id: None,
+                        summary: &item.summary,
+                        cause: TrackerCause::Operator,
+                        actor: cause.actor.clone(),
+                    },
+                    cause,
+                )?;
+                self.commit(&batch)?;
+                created.id
+            };
+            return self.finish_tracker_action(id, cause, action);
+        }
+
+        let Some(entry) = project.workflow.issue.clone() else {
+            return Err(Rejection::EntryPointDisabled { entry: "tracker" }.into());
+        };
+        let number: u64 = external_id
+            .strip_prefix('#')
+            .unwrap_or(external_id)
+            .parse()
+            .ok()
+            .filter(|n| *n >= 1)
+            .ok_or_else(|| crate::register::invalid("external_id", "invalid"))?;
+        let binding = match (req.container_id, project.repos.as_slice()) {
+            (Some(name), repos) => {
+                let mut matched = repos.iter().find(|r| r.name == name);
+                if matched.is_none() {
+                    for binding in repos {
+                        if let Ok(repo) = self.repo_ref_stored(binding.repo_id)
+                            && repo.full_name == name
+                        {
+                            matched = Some(binding);
+                            break;
+                        }
+                    }
+                }
+                matched.ok_or_else(|| crate::register::invalid("container_id", "unknown"))?
+            }
+            (None, [only]) => only,
+            (None, _) => return Err(crate::register::invalid("container_id", "required")),
+        };
+        let repo = self.repo_ref_stored(binding.repo_id)?;
+        if let Some(given) = req.integration_id
+            && given != repo.integration_id
+        {
+            return Err(crate::register::invalid("integration_id", "unknown"));
+        }
+        let item_ref = TrackerItemRef {
+            integration_id: repo.integration_id.clone(),
+            container_id: repo.full_name.clone(),
+            external_id: number.to_string(),
+        };
+        let issue =
+            self.ports
+                .tracker
+                .get_item(&item_ref)
+                .await
+                .map_err(|e| match e.code.as_str() {
+                    ERR_TRACKER_ITEM_NOT_FOUND | "issue_not_found" => {
+                        EngineError::Rejected(Rejection::IssueNotFound)
+                    }
+                    "issue_is_change_request" => {
+                        crate::register::invalid("external_id", "is_change_request")
+                    }
+                    _ => EngineError::Port(e),
+                })?;
+        if issue.summary.state_closed {
+            return Err(crate::register::invalid("external_id", "closed"));
+        }
+        let id = {
+            let _guard = self.locked()?;
+            if let Some(live) = self.store.read(|c| {
+                rows::live_for_item(
+                    c,
+                    &repo.integration_id,
+                    &repo.full_name,
+                    &number.to_string(),
+                )
+            })? {
+                return Err(Rejection::IntakeActive { intake_id: live.id }.into());
+            }
+            let mut batch = Batch::new(self.now());
+            let created = self.accept_issue(
+                &mut batch,
+                &entry,
+                &project,
+                Incoming {
+                    repo_id: binding.repo_id,
+                    number,
+                    summary: &issue.summary,
+                    cause: saka_core::vocab::IssueCause::Operator,
+                    actor: cause.actor.clone(),
+                },
+                cause,
+            )?;
+            self.commit(&batch)?;
+            created.id
+        };
+        self.finish_tracker_action(id, cause, action)
+    }
+
+    pub async fn dismiss_tracker_intake_with(
+        &self,
+        id: IssueIntakeId,
+        reason: Option<String>,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<TrackerIntakeView> {
+        let reason = match reason.map(|r| r.trim().to_string()) {
+            Some(r) if r.is_empty() => None,
+            Some(r) if r.chars().count() > saka_core::issue_text::MAX_REASON_CHARS => {
+                return Err(crate::register::invalid("reason", "too_long"));
+            }
+            other => other,
+        };
+        let intake = self
+            .store
+            .read(|c| rows::load(c, id))?
+            .ok_or(Rejection::NotFound)?;
+        let project = self.require_active_project(intake.project_id)?;
+        if intake.repo_id.is_some() && project.workflow.tracker.is_none() {
+            self.dismiss_issue_intake_with(id, reason, cause, None)
+                .await?;
+            return self.finish_tracker_action(id, cause, action);
+        }
+        self.check_tracker_dismiss(&intake)?;
+        self.retire_tracker_intake(id, TrackerInput::Dismiss { reason }, DISMISS_SPEC, cause)
+            .await?;
+        self.finish_tracker_action(id, cause, action)
+    }
+
+    pub fn retry_tracker_intake_with(
+        &self,
+        id: IssueIntakeId,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<TrackerIntakeView> {
+        let before = self
+            .store
+            .read(|c| rows::load(c, id))?
+            .ok_or(Rejection::NotFound)?;
+        let project = self.require_active_project(before.project_id)?;
+        if before.repo_id.is_some() && project.workflow.tracker.is_none() {
+            self.retry_issue_intake_with(id, cause, None)?;
+            return self.finish_tracker_action(id, cause, action);
+        }
+        if let Some(draft_id) = before.draft_id.filter(|_| {
+            before.state == TrackerIntakeState::Failed
+                && before.retries < saka_core::tracker_intake::MANUAL_RETRY_LIMIT
+        }) {
+            match self.cancel_spec_draft(draft_id, "tracker intake retried", cause, None) {
+                Ok(_) | Err(EngineError::Rejected(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let _guard = self.locked()?;
+        let intake = self
+            .store
+            .read(|c| rows::load(c, id))?
+            .ok_or(Rejection::NotFound)?;
+        let mut batch = Batch::new(self.now());
+        self.tracker_step(&mut batch, Some(&intake), TrackerInput::Retry, cause)?;
+        self.commit(&batch)?;
+        drop(_guard);
+        self.finish_tracker_action(id, cause, action)
     }
 
     pub(crate) fn sync_tracker_for_task_events(

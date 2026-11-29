@@ -10,7 +10,7 @@ use saka_core::secret::SecretText;
 use saka_core::time::Timestamp;
 use saka_ports::{
     Clock, ExternalLink, MAX_SIGNALS, MAX_TRACKER_ITEMS, PortError, PortResult,
-    PostedTrackerComment, TrackerCapabilities, TrackerCloseOutcome, TrackerItem,
+    PostedTrackerComment, TrackerCapabilities, TrackerCloseOutcome, TrackerHealth, TrackerItem,
     TrackerItemListing, TrackerItemRef, TrackerItemSummary, TrackerListQuery, TrackerSignal,
     TrackerSignalKind, TrackerState, TrackerWebhookDelivery, WorkTracker, check_comment_body,
     clip_text, clip_tracker_body,
@@ -930,5 +930,45 @@ impl WorkTracker for Plane {
             external_id,
             triggers_scan,
         })
+    }
+
+    async fn check_health(&self, _integration_id: &str) -> PortResult<TrackerHealth> {
+        if !segment_ok(&self.cfg.workspace_slug) {
+            return Err(PortError::permanent(
+                "tracker_workspace_not_found",
+                json!({ "workspace": self.cfg.workspace_slug }),
+            ));
+        }
+        let base = self.cfg.api_url.trim_end_matches('/');
+        let url = Url::parse(&format!(
+            "{base}/workspaces/{}/projects/",
+            self.cfg.workspace_slug
+        ))
+        .map_err(|e| {
+            PortError::permanent("tracker_url_invalid", json!({ "detail": e.to_string() }))
+        })?;
+        let reply = self.send(Method::GET, url, None).await?;
+        match reply.status {
+            StatusCode::OK => {
+                let projects = Some(results_array(&reply.body).len());
+                Ok(TrackerHealth {
+                    workspace: Some(self.cfg.workspace_slug.clone()),
+                    projects,
+                })
+            }
+            StatusCode::UNAUTHORIZED => Err(PortError::permanent(
+                "tracker_token_invalid",
+                json!({ "status": 401 }),
+            )),
+            StatusCode::FORBIDDEN => Err(PortError::permanent(
+                "tracker_token_forbidden",
+                json!({ "status": 403 }),
+            )),
+            StatusCode::NOT_FOUND => Err(PortError::permanent(
+                "tracker_workspace_not_found",
+                json!({ "workspace": self.cfg.workspace_slug, "status": 404 }),
+            )),
+            _ => Err(self.unexpected("check_health", &reply)),
+        }
     }
 }

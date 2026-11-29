@@ -72,9 +72,9 @@ pub use tracker::{
     ERR_TRACKER_CAPABILITY_UNSUPPORTED, ERR_TRACKER_CURSOR_INVALID, ERR_TRACKER_ITEM_INVALID,
     ERR_TRACKER_ITEM_NOT_FOUND, ERR_TRACKER_RATE_LIMITED, ERR_TRACKER_UNAVAILABLE, ExternalLink,
     MAX_TRACKER_BODY_BYTES, MAX_TRACKER_ITEMS, PostedTrackerComment, TRUNCATION_MARKER,
-    TrackerCapabilities, TrackerCloseOutcome, TrackerItem, TrackerItemListing, TrackerItemRef,
-    TrackerItemSummary, TrackerListQuery, TrackerRateLimit, TrackerSignal, TrackerSignalKind,
-    TrackerState, TrackerWebhookDelivery, WorkTracker, clip_tracker_body,
+    TrackerCapabilities, TrackerCloseOutcome, TrackerHealth, TrackerItem, TrackerItemListing,
+    TrackerItemRef, TrackerItemSummary, TrackerListQuery, TrackerRateLimit, TrackerSignal,
+    TrackerSignalKind, TrackerState, TrackerWebhookDelivery, WorkTracker, clip_tracker_body,
 };
 
 pub trait Clock: Send + Sync {

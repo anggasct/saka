@@ -155,6 +155,113 @@ function IssueDetails({ entry }: { entry: IssueEntry }) {
   );
 }
 
+type TrackerEntry = NonNullable<Project["workflow"]["tracker"]>;
+
+function TrackerDetails({ entry }: { entry: TrackerEntry }) {
+  const t = useT();
+  const kinds = Object.entries(entry.kind_labels);
+  const stateMap = Object.entries(entry.state_map);
+  return (
+    <div className="space-y-2">
+      <h3 className="text-sm font-medium">
+        {t("settings.workflow.tracker.title")}
+      </h3>
+      <dl className="grid gap-x-4 gap-y-1 rounded-lg border border-border p-3 text-sm sm:grid-cols-[max-content_1fr]">
+        <dt className="text-muted-foreground">
+          {t("settings.workflow.tracker.integration")}
+        </dt>
+        <dd>
+          <code className="rounded bg-muted px-1 text-xs break-all">
+            {entry.integration_id}
+          </code>
+        </dd>
+        <dt className="text-muted-foreground">
+          {t("settings.workflow.tracker.container")}
+        </dt>
+        <dd>
+          <code className="rounded bg-muted px-1 text-xs break-all">
+            {entry.container_id}
+          </code>
+        </dd>
+        <dt className="text-muted-foreground">
+          {t("settings.workflow.tracker.trigger")}
+        </dt>
+        <dd>
+          {label(t, "settings.workflow.tracker.triggerValue", entry.trigger)}
+          {entry.trigger === "state" && entry.trigger_state != null && (
+            <>
+              {" · "}
+              <code className="rounded bg-muted px-1 text-xs break-all">
+                {entry.trigger_state}
+              </code>
+            </>
+          )}
+          {entry.trigger === "label" && (
+            <>
+              {" · "}
+              <code className="rounded bg-muted px-1 text-xs break-all">
+                {entry.trigger_label}
+              </code>
+            </>
+          )}
+        </dd>
+        <dt className="text-muted-foreground">
+          {t("settings.workflow.tracker.allowedActors")}
+        </dt>
+        <dd>
+          <Patterns items={entry.allowed_actors} />
+        </dd>
+        <dt className="text-muted-foreground">
+          {t("settings.workflow.tracker.stateMap")}
+        </dt>
+        <dd>
+          {stateMap.length === 0 ? (
+            t("settings.workflow.tracker.stateMap.none")
+          ) : (
+            <ul className="space-y-1">
+              {stateMap.map(([sakaState, target]) => (
+                <li key={sakaState}>
+                  {t("settings.workflow.tracker.stateMapEntry", {
+                    state: label(t, "issues.state", sakaState),
+                    target,
+                  })}
+                </li>
+              ))}
+            </ul>
+          )}
+        </dd>
+        <dt className="text-muted-foreground">
+          {t("settings.workflow.issue.kindLabels")}
+        </dt>
+        <dd>
+          {kinds.length === 0 ? (
+            t("settings.workflow.any")
+          ) : (
+            <ul className="space-y-1">
+              {kinds.map(([name, kind]) => (
+                <li key={name}>
+                  {t("settings.workflow.issue.kindLabel", {
+                    name,
+                    kind: label(t, "kind", kind),
+                  })}
+                </li>
+              ))}
+            </ul>
+          )}
+        </dd>
+        <dt className="text-muted-foreground">
+          {t("settings.workflow.issue.defaultKind")}
+        </dt>
+        <dd>{label(t, "kind", entry.default_kind)}</dd>
+        <dt className="text-muted-foreground">
+          {t("settings.workflow.issue.maxOpen")}
+        </dt>
+        <dd>{entry.max_open}</dd>
+      </dl>
+    </div>
+  );
+}
+
 type KindOverride = Project["workflow"]["kinds"][string];
 
 function KindOverrides({ kinds }: { kinds: Project["workflow"]["kinds"] }) {
@@ -236,6 +343,7 @@ export function WorkflowSection({ project }: { project: Project }) {
   const { workflow } = project;
   const entry = workflow.change_request;
   const issue = workflow.issue;
+  const tracker = workflow.tracker;
   return (
     <Section title={t("settings.workflow.title")}>
       <dl className="grid gap-x-4 gap-y-2 text-sm sm:grid-cols-[max-content_1fr]">
@@ -263,6 +371,18 @@ export function WorkflowSection({ project }: { project: Project }) {
                     t,
                     "settings.workflow.issue.trigger",
                     issue.trigger,
+                  ),
+                })}
+              </li>
+            )}
+            {tracker !== null && tracker !== undefined && (
+              <li>
+                {t("settings.workflow.entry.tracker", {
+                  integration: tracker.integration_id,
+                  trigger: label(
+                    t,
+                    "settings.workflow.tracker.triggerValue",
+                    tracker.trigger,
                   ),
                 })}
               </li>
@@ -305,6 +425,9 @@ export function WorkflowSection({ project }: { project: Project }) {
       </div>
       {entry !== null && entry !== undefined && <ChangeFilters entry={entry} />}
       {issue !== null && issue !== undefined && <IssueDetails entry={issue} />}
+      {tracker !== null && tracker !== undefined && (
+        <TrackerDetails entry={tracker} />
+      )}
     </Section>
   );
 }

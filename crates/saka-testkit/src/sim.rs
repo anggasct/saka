@@ -779,6 +779,23 @@ impl Sim {
         engine.store().commit(&batch).unwrap();
     }
 
+    pub fn store_tracker_intake(&self, intake: &saka_core::tracker_intake::TrackerIntake) {
+        let engine = self.engine();
+        let mut batch = saka_store::Batch::new(engine.now());
+        batch.tracker_intakes.push(intake.clone());
+        engine.store().commit(&batch).unwrap();
+    }
+
+    pub fn store_tracker_decision_mirror(
+        &self,
+        mirror: &saka_core::tracker_intake::TrackerDecisionMirror,
+    ) {
+        let engine = self.engine();
+        let mut batch = saka_store::Batch::new(engine.now());
+        batch.tracker_decision_mirrors.push(mirror.clone());
+        engine.store().commit(&batch).unwrap();
+    }
+
     pub fn draft(&self, id: SpecDraftId) -> Draft {
         self.engine()
             .store()

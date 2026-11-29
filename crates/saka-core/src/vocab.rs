@@ -258,6 +258,7 @@ vocab!(CheckId {
     ScmWebhook => "scm.webhook",
     ScmRepoWebhook => "scm.repo_webhook",
     ScmUserLink => "scm.user_link",
+    TrackerCredential => "tracker.credential",
     ProjectUserToken => "project.user_token",
     ProjectConfig => "project.config",
     ToolchainRepo => "toolchain.repo",

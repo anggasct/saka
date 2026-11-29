@@ -20,28 +20,30 @@ import {
 } from "@/ui/dialog";
 import { Input } from "@/ui/input";
 
-import { createIssueIntake } from "./queries";
+import { createTrackerIntake } from "./queries";
 
 export function AddIssueDialog({ project }: { project: ProjectItem }) {
   const t = useT();
   const queryClient = useQueryClient();
   const keys = useRetainedKey();
-  const numberId = useId();
+  const itemId = useId();
   const repoId = useId();
   const [open, setOpen] = useState(false);
-  const [number, setNumber] = useState("");
+  const [externalId, setExternalId] = useState("");
   const [repo, setRepo] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const several = project.repos.length > 1;
-  const parsed = /^[1-9]\d{0,9}$/.test(number.trim())
-    ? Number(number.trim())
-    : null;
-  const blocked = pending || parsed === null || (several && repo === "");
+  const isTracker = project.workflow.tracker != null;
+  const several = !isTracker && project.repos.length > 1;
+  const trimmed = externalId.trim();
+  const valid = isTracker
+    ? trimmed.length > 0 && trimmed.length <= 128
+    : /^#?[1-9]\d{0,9}$/.test(trimmed);
+  const blocked = pending || !valid || (several && repo === "");
 
   const change = (next: boolean) => {
     if (next) {
-      setNumber("");
+      setExternalId("");
       setRepo("");
       setError(null);
       keys.forget();
@@ -50,16 +52,25 @@ export function AddIssueDialog({ project }: { project: ProjectItem }) {
   };
 
   const send = async () => {
-    if (parsed === null) {
+    if (!valid) {
       return;
     }
-    const body = { number: parsed, repo: several ? repo : null };
+    const normalized = isTracker ? trimmed : trimmed.replace(/^#/, "");
+    const body = {
+      integration_id: project.workflow.tracker?.integration_id ?? null,
+      container_id: isTracker
+        ? (project.workflow.tracker?.container_id ?? null)
+        : several
+          ? repo
+          : null,
+      external_id: normalized,
+    };
     const fingerprint = JSON.stringify(body);
     const key = keys.take(fingerprint);
     setPending(true);
     setError(null);
     try {
-      await createIssueIntake(project.id, body, key);
+      await createTrackerIntake(project.id, body, key);
       await Promise.all(
         [
           QUERY_ROOTS.issueIntakes,
@@ -83,7 +94,11 @@ export function AddIssueDialog({ project }: { project: ProjectItem }) {
       </DialogTrigger>
       <DialogContent>
         <DialogTitle>{t("issues.add.title")}</DialogTitle>
-        <DialogDescription>{t("issues.add.description")}</DialogDescription>
+        <DialogDescription>
+          {isTracker
+            ? t("issues.add.description.tracker")
+            : t("issues.add.description")}
+        </DialogDescription>
         <form
           className="space-y-3"
           onSubmit={(event) => {
@@ -94,15 +109,15 @@ export function AddIssueDialog({ project }: { project: ProjectItem }) {
           }}
         >
           <div className="space-y-1">
-            <label htmlFor={numberId} className="text-sm font-medium">
-              {t("issues.add.number")}
+            <label htmlFor={itemId} className="text-sm font-medium">
+              {isTracker ? t("issues.add.itemId") : t("issues.add.number")}
             </label>
             <Input
-              id={numberId}
-              inputMode="numeric"
-              value={number}
+              id={itemId}
+              inputMode={isTracker ? "text" : "numeric"}
+              value={externalId}
               onChange={(event) => {
-                setNumber(event.target.value);
+                setExternalId(event.target.value);
               }}
             />
           </div>

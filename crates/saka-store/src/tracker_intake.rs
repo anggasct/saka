@@ -1,11 +1,15 @@
 use rusqlite::{Connection, Row};
 use saka_core::ids::{DecisionRequestId, IssueIntakeId, ProjectId, RepoId, SpecDraftId, SpecId};
+use saka_core::model::{Repo, Spec};
 use saka_core::time::Timestamp;
 use saka_core::tracker_intake::{TrackerDecisionMirror, TrackerIntake};
+use saka_core::vocab::SpecDraftState;
+use uuid::Uuid;
 
 use crate::codec::{opt_json, opt_uuid, u32_col, uuid, vocab};
 use crate::error::Result;
-use crate::read::{one, opt_ts, ts};
+use crate::list::Page;
+use crate::read::{load_repo, load_spec, one, opt_ts, ts};
 
 fn tracker_intake(row: &Row<'_>) -> Result<TrackerIntake> {
     Ok(TrackerIntake {
@@ -126,6 +130,106 @@ pub fn of_project(conn: &Connection, project_id: ProjectId) -> Result<Vec<Tracke
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         out.push(tracker_intake(row)?);
+    }
+    Ok(out)
+}
+
+pub fn tracker_intakes(
+    conn: &Connection,
+    project_id: ProjectId,
+    states: &[String],
+    integration_id: Option<&str>,
+    page: &Page,
+) -> Result<Vec<(TrackerIntake, (i64, Uuid))>> {
+    let mut sql = format!("{SELECT} WHERE project_id = ?1");
+    let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(project_id.to_string())];
+    if !states.is_empty() {
+        binds.push(Box::new(
+            serde_json::to_string(states).unwrap_or_else(|_| "[]".into()),
+        ));
+        sql.push_str(&format!(
+            " AND state IN (SELECT value FROM json_each(?{}))",
+            binds.len()
+        ));
+    }
+    if let Some(integration_id) = integration_id {
+        binds.push(Box::new(integration_id.to_string()));
+        sql.push_str(&format!(" AND integration_id = ?{}", binds.len()));
+    }
+    if let Some((key, id)) = page.after {
+        binds.push(Box::new(key));
+        binds.push(Box::new(id.to_string()));
+        let (k, i) = (binds.len() - 1, binds.len());
+        sql.push_str(&format!(
+            " AND (created_at < ?{k} OR (created_at = ?{k} AND id < ?{i}))"
+        ));
+    }
+    binds.push(Box::new(i64::from(page.limit)));
+    sql.push_str(&format!(
+        " ORDER BY created_at DESC, id DESC LIMIT ?{}",
+        binds.len()
+    ));
+    let mut stmt = conn.prepare(&sql)?;
+    let refs: Vec<&dyn rusqlite::ToSql> = binds.iter().map(|b| b.as_ref()).collect();
+    let mut q = stmt.query(refs.as_slice())?;
+    let mut out = Vec::new();
+    while let Some(row) = q.next()? {
+        let found = tracker_intake(row)?;
+        let key: (i64, Uuid) = (found.created_at.0, found.id.0);
+        out.push((found, key));
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackerIntakeLinks {
+    pub repo: Option<Repo>,
+    pub spec: Option<Spec>,
+    pub draft: Option<SpecDraftState>,
+    pub decision_mirrors: Vec<TrackerDecisionMirror>,
+}
+
+pub fn tracker_intake_links(
+    conn: &Connection,
+    intake: &TrackerIntake,
+) -> Result<TrackerIntakeLinks> {
+    let repo = match intake.repo_id {
+        Some(id) => load_repo(conn, id)?,
+        None => None,
+    };
+    let spec = match intake.spec_id {
+        Some(id) => load_spec(conn, id)?,
+        None => None,
+    };
+    let draft = match intake.draft_id {
+        Some(id) => one(
+            conn,
+            "SELECT state FROM spec_draft WHERE id = ?1",
+            &[&id.to_string()],
+            |row| vocab(row, "state"),
+        )?,
+        None => None,
+    };
+    let decision_mirrors = decision_mirrors_of(conn, intake.id)?;
+    Ok(TrackerIntakeLinks {
+        repo,
+        spec,
+        draft,
+        decision_mirrors,
+    })
+}
+
+pub fn decision_mirrors_of(
+    conn: &Connection,
+    intake_id: IssueIntakeId,
+) -> Result<Vec<TrackerDecisionMirror>> {
+    let mut stmt = conn.prepare(&format!(
+        "{SELECT_MIRROR} WHERE intake_id = ?1 ORDER BY posted_at, decision_id"
+    ))?;
+    let mut rows = stmt.query([intake_id.to_string()])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(mirror(row)?);
     }
     Ok(out)
 }

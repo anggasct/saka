@@ -17,13 +17,19 @@ export function kindTone(kind: string): BadgeTone {
 
 export function issueOf(
   params: Record<string, unknown>,
-): { url: string; number: number; title: string } | null {
+): { url: string; key: string; title: string } | null {
+  const tracker = record(params.tracker);
+  const trackerUrl = text(tracker.url);
+  const displayKey = text(tracker.display_key);
+  if (trackerUrl !== "" && displayKey !== "") {
+    return { url: trackerUrl, key: displayKey, title: text(tracker.title) };
+  }
   const issue = record(params.issue);
   const url = text(issue.url);
   const number = Number(issue.number);
   return url === "" || !Number.isInteger(number)
     ? null
-    : { url, number, title: text(issue.title) };
+    : { url, key: `#${number}`, title: text(issue.title) };
 }
 
 export function heading(t: T, item: InboxItem): string {
@@ -32,7 +38,7 @@ export function heading(t: T, item: InboxItem): string {
     const issue = issueOf(record(item.params));
     return issue === null
       ? t("inbox.item.intake")
-      : t("issues.inboxTitle", { number: issue.number, title: issue.title });
+      : t("issues.inboxTitle", { key: issue.key, title: issue.title });
   }
   if (item.subject === "deployment") {
     return text(record(item.params).environment);

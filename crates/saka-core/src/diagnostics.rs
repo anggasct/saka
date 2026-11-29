@@ -35,9 +35,10 @@ impl CheckId {
             | CheckId::ToolchainSources
             | CheckId::AuthConfig
             | CheckId::IncidentSource => SubjectKind::Instance,
-            CheckId::ScmCredential | CheckId::ScmWebhook | CheckId::ScmUserLink => {
-                SubjectKind::Integration
-            }
+            CheckId::ScmCredential
+            | CheckId::ScmWebhook
+            | CheckId::ScmUserLink
+            | CheckId::TrackerCredential => SubjectKind::Integration,
             CheckId::ScmRepoAccess | CheckId::ScmRepoWebhook => SubjectKind::Repo,
             CheckId::ProjectUserToken
             | CheckId::ProjectConfig
@@ -1542,6 +1543,53 @@ pub fn toolchain_repo(tools: &[RepoToolchain]) -> Vec<Finding> {
     )]
 }
 
+pub fn tracker_credential(
+    provider: &str,
+    workspace: Option<&str>,
+    projects: Option<usize>,
+) -> Finding {
+    let mut params = serde_json::Map::new();
+    params.insert("provider".into(), json!(provider));
+    if let Some(ws) = workspace {
+        params.insert("workspace".into(), json!(ws));
+    }
+    if let Some(n) = projects {
+        params.insert("projects".into(), json!(n));
+    }
+    Finding::pass("tracker_credential_ok", Value::Object(params))
+}
+
+pub fn tracker_credential_failure(provider: &str, code: &str, params: &Value) -> Finding {
+    let status = params.get("status").and_then(Value::as_u64);
+    match code {
+        "unsupported_by_adapter" => unsupported_by_adapter(),
+        "tracker_token_invalid" | "tracker_token_unreadable" => Finding::fail(
+            "tracker_token_invalid",
+            json!({ "provider": provider, "status": status }),
+            fix("update_tracker_token", json!({ "provider": provider })),
+        ),
+        "tracker_token_forbidden" => Finding::fail(
+            "tracker_token_forbidden",
+            json!({ "provider": provider, "status": status }),
+            fix("update_tracker_token", json!({ "provider": provider })),
+        ),
+        "tracker_workspace_not_found" => Finding::fail(
+            "tracker_workspace_not_found",
+            json!({
+                "provider": provider,
+                "workspace": params.get("workspace").and_then(Value::as_str).unwrap_or(""),
+                "status": status,
+            }),
+            fix("fix_config", json!({})),
+        ),
+        _ => Finding::fail(
+            "tracker_unreachable",
+            json!({ "provider": provider, "code": code, "status": status }),
+            None,
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2789,6 +2837,7 @@ mod tests {
                 "scm.webhook",
                 "scm.repo_webhook",
                 "scm.user_link",
+                "tracker.credential",
                 "project.user_token",
                 "project.config",
                 "toolchain.repo",

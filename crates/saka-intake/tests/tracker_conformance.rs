@@ -655,6 +655,37 @@ async fn over_cap_listing_preserves_cursor_when_state_filter_drops_all_items() {
     assert_eq!(listing.next_cursor.as_deref(), Some("since:1767222000100"));
 }
 
+#[tokio::test]
+async fn check_health_reports_ok_unauthorized_forbidden_and_missing_workspace() {
+    let h = PlaneHarness::new().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/workspaces/{WORKSPACE}/projects/")))
+        .and(header("x-api-key", API_KEY))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results": [{ "id": PROJECT_ID, "name": "App" }]
+        })))
+        .mount(&h.server)
+        .await;
+    let health = h.plane.check_health("plane").await.unwrap();
+    assert_eq!(health.workspace.as_deref(), Some(WORKSPACE));
+    assert_eq!(health.projects, Some(1));
+
+    for (status, expected_code) in [
+        (401, "tracker_token_invalid"),
+        (403, "tracker_token_forbidden"),
+        (404, "tracker_workspace_not_found"),
+    ] {
+        let h2 = PlaneHarness::new().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/workspaces/{WORKSPACE}/projects/")))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&h2.server)
+            .await;
+        let err = h2.plane.check_health("plane").await.unwrap_err();
+        assert_eq!(err.code, expected_code);
+    }
+}
+
 saka_testkit::tracker_conformance_suite!(
     plane,
     PlaneHarness,
