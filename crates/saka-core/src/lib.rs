@@ -1,5 +1,6 @@
 pub mod admission;
 pub mod authorship;
+pub mod authz;
 pub mod autonomy;
 pub mod blocker;
 pub mod decision;

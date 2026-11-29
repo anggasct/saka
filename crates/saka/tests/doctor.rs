@@ -328,9 +328,9 @@ fn doctor_exit_codes_follow_failures_warnings_and_flags() {
         .store()
         .transact(|tx| {
             tx.execute(
-                "INSERT INTO credential (id, name, passkey, created_at)
-                 VALUES ('00000000-0000-0000-0000-0000000000c1', 'Laptop', '{}', 1)",
-                [],
+                "INSERT INTO credential (id, user_id, name, passkey, created_at)
+                 VALUES ('00000000-0000-0000-0000-0000000000c1', ?1, 'Laptop', '{}', 1)",
+                [saka_core::identity::FIRST_OWNER_ID.to_string()],
             )?;
             Ok(())
         })

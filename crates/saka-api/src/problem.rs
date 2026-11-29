@@ -192,7 +192,10 @@ fn rejection_status(r: &Rejection) -> StatusCode {
         | R::HookRunGated { .. }
         | R::LastCredential
         | R::DeviceNotRevocable
+        | R::LastOwner
+        | R::UserHandleTaken
         | R::UserTokenMultiIntegration { .. } => StatusCode::CONFLICT,
+        R::Forbidden | R::UserDisabled => StatusCode::FORBIDDEN,
         R::PairingCodeInvalid => StatusCode::BAD_REQUEST,
     }
 }

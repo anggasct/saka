@@ -3196,8 +3196,8 @@ fn auth_revoke_with_passkey_ends_one_passkey_and_exits_4_for_the_last() {
             .store()
             .transact(|tx| {
                 tx.execute(
-                    "INSERT INTO credential (id, name, passkey, created_at) VALUES (?1, 'key', '{}', 1)",
-                    [id],
+                    "INSERT INTO credential (id, user_id, name, passkey, created_at) VALUES (?1, ?2, 'key', '{}', 1)",
+                    [id.to_string(), saka_core::identity::FIRST_OWNER_ID.to_string()],
                 )?;
                 Ok(())
             })

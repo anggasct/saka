@@ -236,6 +236,14 @@ pub enum Rejection {
     LastCredential,
     #[error("the device cannot be revoked")]
     DeviceNotRevocable,
+    #[error("forbidden")]
+    Forbidden,
+    #[error("user account is disabled")]
+    UserDisabled,
+    #[error("the last active owner cannot be demoted or disabled")]
+    LastOwner,
+    #[error("user handle is already taken")]
+    UserHandleTaken,
     #[error("the issue does not exist")]
     IssueNotFound,
     #[error("the issue already has a live intake")]
@@ -380,6 +388,10 @@ impl Rejection {
             Rejection::PairingCodeInvalid => "pairing_code_invalid",
             Rejection::LastCredential => "last_credential",
             Rejection::DeviceNotRevocable => "device_not_revocable",
+            Rejection::Forbidden => "forbidden",
+            Rejection::UserDisabled => "user_disabled",
+            Rejection::LastOwner => "last_owner",
+            Rejection::UserHandleTaken => "user_handle_taken",
             Rejection::Invalid { .. } => "validation_failed",
         }
     }

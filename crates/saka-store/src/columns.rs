@@ -90,7 +90,7 @@ macro_rules! inbox_item_columns {
         inbox_item_columns!("")
     };
     ($prefix:literal) => {
-        qualified!($prefix: "id", "project_id", "kind", "subject", "source_id", "work_item_id", "spec_id", "state", "params", "action", "opened_at", "answered_at", "closed_at")
+        qualified!($prefix: "id", "project_id", "kind", "subject", "source_id", "work_item_id", "spec_id", "state", "params", "action", "opened_at", "answered_at", "closed_at", "assignee_user_id")
     };
 }
 
@@ -328,6 +328,24 @@ macro_rules! user_link_authorization_columns {
     };
 }
 
+macro_rules! user_columns {
+    () => {
+        user_columns!("")
+    };
+    ($prefix:literal) => {
+        qualified!($prefix: "id", "handle", "display_name", "instance_role", "disabled_at", "created_at", "updated_at")
+    };
+}
+
+macro_rules! project_member_columns {
+    () => {
+        project_member_columns!("")
+    };
+    ($prefix:literal) => {
+        qualified!($prefix: "project_id", "user_id", "role", "added_by", "created_at", "updated_at")
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
@@ -398,6 +416,8 @@ mod tests {
                 "user_link_authorization",
                 user_link_authorization_columns!(),
             ),
+            ("user", user_columns!()),
+            ("project_member", project_member_columns!()),
         ] {
             assert_eq!(listed.replace('"', ""), columns_of(&conn, table), "{table}");
         }

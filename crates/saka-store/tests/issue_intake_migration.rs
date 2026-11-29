@@ -163,7 +163,7 @@ fn the_migration_adds_issue_intake_and_keeps_old_rows() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(indexes, 5, "the rebuilt inbox keeps its indexes");
+    assert_eq!(indexes, 6, "the rebuilt inbox keeps its indexes");
 
     assert!(
         conn.execute("UPDATE spec_draft SET kind = 'epic' WHERE id = 'd1'", [])

@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::state::AppState;
 
-const ALLOWED_METHODS: &str = "GET, POST, PUT, DELETE, OPTIONS";
+const ALLOWED_METHODS: &str = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const ALLOWED_HEADERS: &str =
     "authorization, content-type, accept, idempotency-key, if-match, if-none-match, last-event-id";
 const EXPOSED_HEADERS: &str = "etag, retry-after";

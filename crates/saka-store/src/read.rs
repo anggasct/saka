@@ -1097,6 +1097,7 @@ fn activity(row: &Row<'_>) -> Result<saka_core::model::SessionActivity> {
     Ok(saka_core::model::SessionActivity {
         session_id: SessionId(uuid(row, "session_id")?),
         offset: u64_col(row, "offset")?,
+        project_id: opt_uuid(row, "project_id")?.map(ProjectId),
         owner: run_owner(row)?,
         at: ts(row, "at")?,
         kind: row.get("kind")?,

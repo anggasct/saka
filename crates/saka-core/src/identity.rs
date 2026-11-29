@@ -1,15 +1,24 @@
 use std::fmt;
 
-use crate::ids::{CredentialId, DeviceId, PairingId};
-use crate::time::Timestamp;
-use crate::vocab::{DeviceKind, PairingPurpose};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
+use crate::ids::{CredentialId, DeviceId, LoginSessionId, PairingId, ProjectId, UserId};
+use crate::time::Timestamp;
+use crate::vocab::{DeviceKind, InstanceRole, PairingPurpose, ProjectRole};
+
+pub const FIRST_OWNER_ID: UserId =
+    UserId(Uuid::from_u128(0x0000_0000_0000_4000_8000_5a4b_0000_0001));
 pub const NAME_MAX: usize = 100;
+pub const HANDLE_MIN: usize = 2;
+pub const HANDLE_MAX: usize = 40;
+pub const DISPLAY_NAME_MAX: usize = 80;
 pub const MAX_FAILED_ATTEMPTS: i64 = 5;
 pub const CODE_LEN: usize = 10;
 pub const SECRET_BYTES: usize = 32;
 pub const PAIRING_TTL_MS: i64 = 5 * 60 * 1000;
 pub const SETUP_TTL_MS: i64 = 15 * 60 * 1000;
+pub const INVITE_TTL_MS: i64 = 72 * 60 * 60 * 1000;
 pub const DEVICE_TOKEN_PREFIX: &str = "sdt_";
 pub const SESSION_TOKEN_PREFIX: &str = "sss_";
 pub const TOUCH_INTERVAL_MS: i64 = 60_000;
@@ -36,8 +45,53 @@ impl fmt::Display for Actor {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Principal {
+    pub user_id: UserId,
+    pub instance_role: InstanceRole,
+    pub actor: Actor,
+    pub device_kind: Option<DeviceKind>,
+    pub session: Option<LoginSessionId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct User {
+    pub id: UserId,
+    pub handle: String,
+    pub display_name: String,
+    pub instance_role: InstanceRole,
+    pub disabled_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectMember {
+    pub project_id: ProjectId,
+    pub user_id: UserId,
+    pub role: ProjectRole,
+    pub added_by: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteProject {
+    pub project_id: ProjectId,
+    pub role: ProjectRole,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitePayload {
+    pub handle: String,
+    pub display_name: String,
+    pub instance_role: InstanceRole,
+    pub projects: Vec<InviteProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
     pub id: DeviceId,
+    pub user_id: UserId,
     pub name: String,
     pub kind: DeviceKind,
     pub created_at: Timestamp,
@@ -48,6 +102,7 @@ pub struct Device {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Credential {
     pub id: CredentialId,
+    pub user_id: UserId,
     pub name: String,
     pub created_at: Timestamp,
     pub last_used_at: Option<Timestamp>,
@@ -58,6 +113,8 @@ pub struct Credential {
 pub struct Pairing {
     pub id: PairingId,
     pub purpose: PairingPurpose,
+    pub target_user_id: Option<UserId>,
+    pub invite_payload: Option<InvitePayload>,
     pub created_by: String,
     pub created_at: Timestamp,
     pub expires_at: Timestamp,
@@ -68,6 +125,7 @@ impl PairingPurpose {
         match self {
             PairingPurpose::Setup => SETUP_TTL_MS,
             PairingPurpose::Passkey | PairingPurpose::Token => PAIRING_TTL_MS,
+            PairingPurpose::Invite => INVITE_TTL_MS,
         }
     }
 }
@@ -75,6 +133,29 @@ impl PairingPurpose {
 pub fn name_valid(name: &str) -> bool {
     let chars = name.chars().count();
     name.trim() == name && (1..=NAME_MAX).contains(&chars) && !name.chars().any(char::is_control)
+}
+
+pub fn handle_valid(handle: &str) -> bool {
+    let len = handle.len();
+    (HANDLE_MIN..=HANDLE_MAX).contains(&len)
+        && handle
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && handle
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+pub fn display_name_valid(name: &str) -> bool {
+    let chars = name.chars().count();
+    name.trim() == name
+        && (1..=DISPLAY_NAME_MAX).contains(&chars)
+        && !name.chars().any(char::is_control)
+}
+
+pub fn user_owner_key(user_id: UserId) -> String {
+    format!("user:{user_id}")
 }
 
 pub fn pairing_code(entropy: &[u8; CODE_LEN]) -> String {

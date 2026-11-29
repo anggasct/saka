@@ -912,8 +912,11 @@ fn auth_finding(auth_enabled: bool, passkeys: u32) -> (String, String) {
             .store()
             .transact(|tx| {
                 tx.execute(
-                    "INSERT INTO credential (id, name, passkey, created_at) VALUES (?1, 'key', '{}', 1)",
-                    [format!("00000000-0000-0000-0000-00000000a{n:03}")],
+                    "INSERT INTO credential (id, user_id, name, passkey, created_at) VALUES (?1, ?2, 'key', '{}', 1)",
+                    [
+                        format!("00000000-0000-0000-0000-00000000a{n:03}"),
+                        saka_core::identity::FIRST_OWNER_ID.to_string(),
+                    ],
                 )?;
                 Ok(())
             })
