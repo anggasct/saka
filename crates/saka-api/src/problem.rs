@@ -128,9 +128,13 @@ fn rejection_status(r: &Rejection) -> StatusCode {
         | R::RegressionLimitReached
         | R::DraftNotWaiting
         | R::DraftLintFailed
+        | R::DraftChangesLintFailed { .. }
         | R::DraftDecisionOpen
         | R::DraftNoChanges
         | R::DraftBaseMoved { .. }
+        | R::DraftHasChanges { .. }
+        | R::DraftNotAConversation
+        | R::ArchitectConversationsFull { .. }
         | R::RuleDuplicate { .. }
         | R::ProjectExists { .. }
         | R::ProjectRepoInUse { .. }

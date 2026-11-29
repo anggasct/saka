@@ -1029,3 +1029,271 @@ fn the_kind_of_work_is_checked_defaults_to_feature_and_shows_in_the_draft() {
     ));
     assert_eq!(read.body["kind"], "chore");
 }
+
+#[test]
+fn targetless_chat_validation_context_paths_and_conversation_limit() {
+    let mut cfg = SimConfig::default();
+    cfg.draft.max_conversations = 2;
+    let mut api = Api::with(cfg);
+    api.sim.world.put_doc("README.md", b"# Root readme\n");
+    api.sim.world.put_doc("docs/prd.md", b"# PRD\n");
+    let big = vec![b'x'; 260 * 1024];
+    api.sim.world.put_doc("docs/huge.md", &big);
+
+    let cases = [
+        (
+            json!({ "idea": "hello", "target_kind": "none", "mode": "draft" }),
+            "target_kind",
+            "requires_session",
+        ),
+        (
+            json!({ "idea": "hello", "target_kind": "none", "mode": "session", "path": PATH }),
+            "path",
+            "unexpected",
+        ),
+        (
+            json!({ "idea": "hello", "target_kind": "none", "mode": "session", "kind": "bugfix" }),
+            "kind",
+            "not_allowed",
+        ),
+        (
+            json!({ "idea": "   ", "target_kind": "none", "mode": "session" }),
+            "idea",
+            "required",
+        ),
+        (
+            json!({ "idea": "x".repeat(8001), "target_kind": "none", "mode": "session" }),
+            "idea",
+            "too_long",
+        ),
+        (
+            json!({ "idea": "hi", "target_kind": "none", "mode": "session", "context_paths": ["notes.txt"] }),
+            "context_paths[0]",
+            "not_markdown",
+        ),
+        (
+            json!({ "idea": "hi", "target_kind": "none", "mode": "session", "context_paths": ["missing.md"] }),
+            "context_paths[0]",
+            "not_found",
+        ),
+        (
+            json!({ "idea": "hi", "target_kind": "none", "mode": "session", "context_paths": ["docs/huge.md"] }),
+            "context_paths[0]",
+            "too_large",
+        ),
+        (
+            json!({ "idea": "hi", "target_kind": "none", "mode": "session", "context_paths": ["README.md", "README.md"] }),
+            "context_paths[1]",
+            "duplicate",
+        ),
+    ];
+    for (body, field, code) in cases {
+        let r = api.create(body.clone());
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}: {}",
+            r.body
+        );
+        assert_eq!(r.code(), "validation_failed", "{body}");
+        assert_eq!(r.error(), (field.to_string(), code.to_string()), "{body}");
+    }
+
+    let first = api.create(json!({
+        "idea": "What does README say?",
+        "mode": "session",
+        "target_kind": "none",
+        "context_paths": ["README.md", "docs/prd.md"]
+    }));
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+    assert_eq!(first.body["target_kind"], "none");
+    assert_eq!(first.body["path"], Value::Null);
+    assert_eq!(first.body["slug"], Value::Null);
+    assert_eq!(first.body["specs"], json!([]));
+    assert_eq!(first.body["register_problems"], json!([]));
+    assert_eq!(first.body["idle_expires_at"], Value::Null);
+
+    let second = api.create(json!({
+        "idea": "Second conversation",
+        "mode": "session",
+        "target_kind": "none"
+    }));
+    assert_eq!(second.status, StatusCode::CREATED, "{}", second.body);
+
+    let third = api.create(json!({
+        "idea": "Third conversation exceeds limit",
+        "mode": "session",
+        "target_kind": "none"
+    }));
+    assert_eq!(third.status, StatusCode::CONFLICT, "{}", third.body);
+    assert_eq!(third.code(), "architect_conversations_full");
+    assert_eq!(third.body["params"]["limit"], 2);
+}
+
+#[test]
+fn targetless_message_attachments_content_changes_close_and_metrics_work_end_to_end() {
+    let mut api = Api::new();
+    api.sim.world.put_doc("adr/001.md", b"# ADR 1\n");
+    api.sim.world.put_doc("docs/ref.md", b"# Ref\n");
+    let invalid_utf8 = vec![0xff, 0xfe, b'\n'];
+    api.sim.world.script_draft(vec![
+        DraftTurn::WriteAll(vec![
+            (
+                "docs/notes/out.md".into(),
+                b"# Output\r\nLine 2\r\n".to_vec(),
+            ),
+            ("docs/notes/bin.md".into(), invalid_utf8),
+            (
+                "docs/specs/bad.md".into(),
+                b"---\nsaka: spec\n---\n# Bad\n\nNo criteria.\n".to_vec(),
+            ),
+        ]),
+        DraftTurn::Nothing,
+    ]);
+    let created = api.create(json!({
+        "idea": "Check docs",
+        "mode": "session",
+        "target_kind": "none"
+    }));
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let id = id_of(&created.body);
+    api.run_to_state(id, SpecDraftState::AwaitingOperator);
+
+    let base = format!("/api/v1/spec-drafts/{}", id.0);
+    let detail = api.get(&base);
+    assert!(detail.body["idle_expires_at"].is_string());
+    assert_eq!(detail.body["last_round"]["scope"], "changes");
+    assert_eq!(detail.body["last_round"]["files"], 3);
+
+    let changes = api.get(&format!("{base}/changes"));
+    assert_eq!(changes.status, StatusCode::OK, "{}", changes.body);
+    assert_eq!(changes.body["lint"]["scope"], "changes");
+    assert_eq!(changes.body["lint"]["passed"], false);
+    assert!(
+        changes.body["lint"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["path"] == "docs/specs/bad.md")
+    );
+
+    let missing_path = api.get(&format!("{base}/content"));
+    assert_eq!(missing_path.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(missing_path.error(), ("path".into(), "required".into()));
+
+    let unchanged = api.get(&format!("{base}/content?path=docs/ref.md"));
+    assert_eq!(unchanged.status, StatusCode::NOT_FOUND);
+    assert_eq!(unchanged.code(), "file_not_found");
+
+    let non_utf8 = api.get(&format!("{base}/content?path=docs/notes/bin.md"));
+    assert_eq!(non_utf8.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(non_utf8.code(), "file_unsupported");
+
+    let content = api.get(&format!("{base}/content?path=docs/notes/out.md"));
+    assert_eq!(content.status, StatusCode::OK, "{}", content.body);
+    assert_eq!(content.body["source"], "worktree");
+    assert_eq!(content.body["path"], "docs/notes/out.md");
+    assert_eq!(content.body["content"], "# Output\r\nLine 2\r\n");
+
+    let too_many: Vec<String> = (0..9).map(|i| format!("docs/a{i}.md")).collect();
+    let msg_url = format!("{base}/message");
+    for (body, field, code) in [
+        (
+            json!({ "text": "look", "attachments": too_many }),
+            "attachments",
+            "too_many",
+        ),
+        (
+            json!({ "text": "look", "attachments": ["../etc/passwd"] }),
+            "attachments[0]",
+            "outside_repo",
+        ),
+        (
+            json!({ "text": "look", "attachments": ["docs/a.txt"] }),
+            "attachments[0]",
+            "not_markdown",
+        ),
+        (
+            json!({ "text": "look", "attachments": ["adr/001.md", "adr/001.md"] }),
+            "attachments[1]",
+            "duplicate",
+        ),
+        (
+            json!({ "text": "look", "attachments": ["adr/missing.md"] }),
+            "attachments[0]",
+            "not_found",
+        ),
+    ] {
+        let r = api.post(&msg_url, &body);
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}: {}",
+            r.body
+        );
+        assert_eq!(r.error(), (field.to_string(), code.to_string()), "{body}");
+    }
+
+    let ok_msg = api.post(
+        &msg_url,
+        &json!({ "text": "Please check these.", "attachments": ["adr/001.md", "docs/ref.md"] }),
+    );
+    assert_eq!(ok_msg.status, StatusCode::ACCEPTED, "{}", ok_msg.body);
+    api.run_to(id, |d| {
+        d.draft.state == SpecDraftState::AwaitingOperator
+            && d.attempt.as_ref().is_some_and(|a| a.rounds == 2)
+    });
+    let prompts = api.sim.world.prompts();
+    assert_eq!(
+        prompts[1],
+        "Please check these.\n\nOperator points at:\nadr/001.md\ndocs/ref.md\n"
+    );
+
+    let close_dirty = api.post(&format!("{base}/close"), &json!({}));
+    assert_eq!(
+        close_dirty.status,
+        StatusCode::CONFLICT,
+        "{}",
+        close_dirty.body
+    );
+    assert_eq!(close_dirty.code(), "draft_has_changes");
+
+    let discarded = api.post(
+        &format!("{base}/discard"),
+        &json!({ "reason": "done checking" }),
+    );
+    assert_eq!(discarded.status, StatusCode::ACCEPTED);
+    api.run_to(id, |d| {
+        d.draft.state == SpecDraftState::Cancelled
+            && d.environment
+                .as_ref()
+                .is_some_and(|e| e.state == saka_core::vocab::EnvironmentState::TornDown)
+    });
+    let after_teardown = api.get(&format!("{base}/content?path=docs/notes/out.md"));
+    assert_eq!(after_teardown.status, StatusCode::NOT_FOUND);
+    assert_eq!(after_teardown.code(), "not_found");
+
+    let metrics_text = api.sim.block_on(async {
+        let resp = api
+            .app
+            .clone()
+            .oneshot(
+                Request::get("/metrics")
+                    .header("host", "127.0.0.1:7420")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    });
+    assert!(
+        metrics_text.contains("saka_architect_conversations_total{outcome=\"started\"} 1"),
+        "{metrics_text}"
+    );
+    assert!(
+        metrics_text.contains("saka_architect_conversations_total{outcome=\"discarded\"} 1"),
+        "{metrics_text}"
+    );
+}

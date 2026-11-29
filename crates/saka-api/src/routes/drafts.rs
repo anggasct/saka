@@ -63,12 +63,19 @@ pub async fn create_spec_draft(
                 .map_err(|_| ApiError::validation("target_kind", "invalid"))
         ),
     };
-    let kind = match req.kind.as_deref() {
-        None => WorkKind::Feature,
-        Some(k) => tri!(
-            k.parse::<WorkKind>()
-                .map_err(|_| ApiError::validation("kind", "invalid"))
-        ),
+    let kind = if target_kind == TargetKind::None {
+        if req.kind.is_some() {
+            return ApiError::validation("kind", "not_allowed").into_response();
+        }
+        None
+    } else {
+        match req.kind.as_deref() {
+            None => None,
+            Some(k) => Some(tri!(
+                k.parse::<WorkKind>()
+                    .map_err(|_| ApiError::validation("kind", "invalid"))
+            )),
+        }
     };
     let project = ProjectId(tri!(path_id(&project)));
     let engine = tri!(s.engine().cloned());
@@ -76,7 +83,7 @@ pub async fn create_spec_draft(
     let respond = move |p: Produced<'_>| match p {
         Produced::Draft(d) => reply(
             StatusCode::CREATED,
-            &dto::SpecDraft::from_view(&viewer.draft_view(d.clone(), Vec::new(), None)),
+            &dto::SpecDraft::from_view(&viewer.draft_view(d.clone(), Vec::new(), None, Vec::new())),
         ),
         _ => unexpected(),
     };
@@ -188,17 +195,21 @@ pub async fn list_spec_draft_rounds(State(s): State<AppState>, Path(id): Path<St
 
 #[utoipa::path(
     get, path = "/api/v1/spec-drafts/{spec_draft_id}/content", tag = "spec-drafts",
-    params(("spec_draft_id" = uuid::Uuid, Path)),
+    params(("spec_draft_id" = uuid::Uuid, Path), dto::SpecDraftContentQuery),
     responses(
         (status = 200, body = dto::SpecDraftContent),
         (status = 404, body = dto::Problem, content_type = "application/problem+json"),
         (status = 422, body = dto::Problem, content_type = "application/problem+json"),
     )
 )]
-pub async fn get_spec_draft_content(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    let engine = tri!(s.engine());
+pub async fn get_spec_draft_content(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<dto::SpecDraftContentQuery>,
+) -> Response {
+    let engine = tri!(s.engine().cloned());
     let id = SpecDraftId(tri!(path_id(&id)));
-    let content = tri!(engine.spec_draft_content(id));
+    let content = tri!(engine.spec_draft_content_at(id, q.path.as_deref()).await);
     ok(StatusCode::OK, &dto::SpecDraftContent::from_view(&content))
 }
 
@@ -236,8 +247,13 @@ pub(super) enum DraftAction {
     Cancel,
     Message,
     Commit,
+    Close,
     Discard,
 }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyBody {}
 
 pub(super) async fn draft_action(
     s: AppState,
@@ -247,22 +263,28 @@ pub(super) async fn draft_action(
 ) -> Response {
     let key = tri!(require_key(&headers));
     let draft = SpecDraftId(tri!(path_id(&id)));
-    let (reason, text) = match which {
+    let (reason, text, attachments) = match which {
         DraftAction::Retry => {
             let req: dto::RetrySpecDraftBody = tri!(body(&raw));
-            (Some(req.reason), req.note)
+            (Some(req.reason), req.note, Vec::new())
         }
         DraftAction::Cancel | DraftAction::Discard => {
             let req: dto::RequiredReason = tri!(body(&raw));
-            (Some(req.reason), None)
+            (Some(req.reason), None, Vec::new())
         }
         DraftAction::Message => {
             let req: dto::MessageSpecDraftBody = tri!(body(&raw));
-            (None, Some(req.text))
+            (None, Some(req.text), req.attachments)
         }
         DraftAction::Commit => {
             let req: dto::CommitSpecDraftBody = tri!(body(&raw));
-            (None, req.message)
+            (None, req.message, Vec::new())
+        }
+        DraftAction::Close => {
+            if raw.iter().any(|b| !b.is_ascii_whitespace()) {
+                let _: EmptyBody = tri!(body(&raw));
+            }
+            (None, None, Vec::new())
         }
     };
     let engine = tri!(s.engine().cloned());
@@ -277,6 +299,7 @@ pub(super) async fn draft_action(
                 d.clone(),
                 Vec::new(),
                 last_round.clone(),
+                Vec::new(),
             )),
         ),
         _ => unexpected(),
@@ -287,6 +310,7 @@ pub(super) async fn draft_action(
             DraftAction::Cancel => "spec_draft.cancel",
             DraftAction::Message => "spec_draft.message",
             DraftAction::Commit => "spec_draft.commit",
+            DraftAction::Close => "spec_draft.close",
             DraftAction::Discard => "spec_draft.discard",
         },
         target_type: "spec_draft",
@@ -311,17 +335,23 @@ pub(super) async fn draft_action(
                 DraftAction::Discard => {
                     engine.discard_spec_draft(draft, &why, &cause, Some(&action))
                 }
-                DraftAction::Message => engine.message_spec_draft(
-                    draft,
-                    text.as_deref().unwrap_or_default(),
-                    &cause,
-                    Some(&action),
-                ),
+                DraftAction::Message => {
+                    engine
+                        .message_spec_draft_with_attachments(
+                            draft,
+                            text.as_deref().unwrap_or_default(),
+                            &attachments,
+                            &cause,
+                            Some(&action),
+                        )
+                        .await
+                }
                 DraftAction::Commit => {
                     engine
                         .commit_spec_draft(draft, text.as_deref(), &cause, Some(&action))
                         .await
                 }
+                DraftAction::Close => engine.close_spec_draft(draft, &cause, Some(&action)).await,
             };
             result.map(|_| project).map_err(|e| (e, project))
         },
@@ -395,6 +425,22 @@ pub async fn commit_spec_draft(
     raw: Bytes,
 ) -> Response {
     draft_action(s, id, (method, uri, headers, raw), DraftAction::Commit).await
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/spec-drafts/{spec_draft_id}/close", tag = "spec-drafts",
+    params(("spec_draft_id" = uuid::Uuid, Path), ("Idempotency-Key" = String, Header, description = "1 to 128 printable ASCII characters")),
+    responses((status = 202, body = dto::SpecDraft), (status = "4XX", body = dto::Problem, content_type = "application/problem+json"))
+)]
+pub async fn close_spec_draft(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    draft_action(s, id, (method, uri, headers, raw), DraftAction::Close).await
 }
 
 #[utoipa::path(

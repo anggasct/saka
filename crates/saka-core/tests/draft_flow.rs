@@ -16,7 +16,7 @@ use saka_core::rejection::Rejection;
 use saka_core::session::{SessionConfig, SessionInput};
 use saka_core::time::Timestamp;
 use saka_core::vocab::{
-    DraftFailureCode, DraftLocale, DraftMode, LintOutcome, PrimaryAction, SessionState,
+    DraftFailureCode, DraftLocale, DraftMode, LintOutcome, LintScope, PrimaryAction, SessionState,
     SpecDraftState, TargetKind, WorkKind,
 };
 use serde_json::json;
@@ -36,6 +36,7 @@ impl IdSource for Seq {
 fn cfg() -> DraftConfig {
     DraftConfig {
         max_active: 1,
+        max_conversations: 5,
         lint_rounds: 4,
         session_idle_ms: 72 * 3_600_000,
         budget: Budget {
@@ -81,8 +82,8 @@ impl World {
         let event = draft::request(NewDraft {
             spec_draft_id: SpecDraftId(Uuid::from_u128(1)),
             project_id: ProjectId(Uuid::from_u128(2)),
-            path: "docs/specs/avatar.md".into(),
-            slug: "avatar".into(),
+            path: Some("docs/specs/avatar.md".into()),
+            slug: Some("avatar".into()),
             idea: "Let users upload an avatar".into(),
             locale: DraftLocale::En,
             mode,
@@ -199,6 +200,8 @@ impl World {
             session_id: s.id,
             turn: s.turns,
             outcome,
+            scope: LintScope::Target,
+            files: None,
             bytes: content.as_ref().map(|c| c.len() as u64),
             content_hash: content
                 .as_ref()
@@ -236,8 +239,9 @@ impl World {
 
 fn changed() -> CommitCheck {
     CommitCheck {
-        changed: 2,
+        changed: vec!["docs/specs/avatar.md".into(), "docs/prd.md".into()],
         moved: Vec::new(),
+        findings: Vec::new(),
     }
 }
 
@@ -294,9 +298,13 @@ fn a_draft_walks_from_queued_to_succeeded() {
     let jobs = w.take_jobs();
     assert!(jobs.contains(&JobKind::DraftCommit) && jobs.contains(&JobKind::SessionStop));
     let done = w.ok(DraftInput::Committed {
-        commit: "d".repeat(40),
-        spec_id: SpecId(Uuid::from_u128(77)),
-        revision_id: SpecRevisionId(Uuid::from_u128(78)),
+        commit: Some("d".repeat(40)),
+        spec: Some((
+            SpecId(Uuid::from_u128(77)),
+            SpecRevisionId(Uuid::from_u128(78)),
+        )),
+        specs: Vec::new(),
+        register_problems: Vec::new(),
     });
     assert_eq!(kinds(&done), ["spec.draft.succeeded"]);
     assert_eq!(w.state(), SpecDraftState::Succeeded);
@@ -751,6 +759,8 @@ fn input(w: &mut World, op: &Op) -> Option<DraftInput> {
                 session_id: session.id,
                 turn: session.turns,
                 outcome,
+                scope: LintScope::Target,
+                files: None,
                 bytes: (outcome != LintOutcome::Missing).then_some(3),
                 content: (outcome != LintOutcome::Missing).then(|| b"abc".to_vec()),
                 content_hash: (outcome != LintOutcome::Missing).then(|| "h".into()),
@@ -765,9 +775,13 @@ fn input(w: &mut World, op: &Op) -> Option<DraftInput> {
             DraftInput::Linted(round)
         }
         Op::Committed => DraftInput::Committed {
-            commit: "c".repeat(40),
-            spec_id: SpecId(Uuid::from_u128(50)),
-            revision_id: SpecRevisionId(Uuid::from_u128(51)),
+            commit: Some("c".repeat(40)),
+            spec: Some((
+                SpecId(Uuid::from_u128(50)),
+                SpecRevisionId(Uuid::from_u128(51)),
+            )),
+            specs: Vec::new(),
+            register_problems: Vec::new(),
         },
         Op::CommitFails(n) => DraftInput::CommitFailed {
             code: [
@@ -1052,9 +1066,10 @@ fn a_commit_needs_a_change_and_no_file_moved_on_the_base() {
         w.go(DraftInput::Commit {
             message: None,
             check: CommitCheck {
-                changed: 2,
-                moved: vec!["docs/prd.md".into()]
-            }
+                changed: vec!["docs/specs/avatar.md".into(), "docs/prd.md".into()],
+                moved: vec!["docs/prd.md".into()],
+                findings: Vec::new(),
+            },
         }),
         Err(Rejection::DraftBaseMoved {
             paths: vec!["docs/prd.md".into()]

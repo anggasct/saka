@@ -64,6 +64,8 @@ const failedRound = {
   attempt: 1,
   round: 1,
   outcome: "failed",
+  scope: "target",
+  files: null,
   bytes: 2140,
   content_hash: "sha256:" + "1a2b".padEnd(64, "0"),
   decisions_open: 1,
@@ -114,7 +116,10 @@ export function draft(extra: Partial<SpecDraft> = {}): SpecDraft {
     available_actions: ["cancel"],
     retries: 0,
     spec_id: null,
+    specs: [],
+    register_problems: [],
     commit: null,
+    idle_expires_at: null,
     version: 6,
     created_at: AT,
     updated_at: AT,
@@ -185,7 +190,7 @@ export const changes = {
       truncated: true,
     },
   ],
-  lint: { passed: true, findings: [] },
+  lint: { scope: "target", passed: true, findings: [] },
 };
 
 export const committingDraft = draft({
@@ -288,6 +293,7 @@ export function draftContent(content = DRAFT_TEXT): SpecDraftContent {
     bytes: Buffer.byteLength(content),
     content_hash: null,
     content,
+    source: "round",
   };
 }
 

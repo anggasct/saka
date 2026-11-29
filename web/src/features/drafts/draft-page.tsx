@@ -140,7 +140,11 @@ function PrimaryAction({
         <Link
           to="/docs/$projectId"
           params={{ projectId }}
-          search={{ path: draft.path, draft: draft.id }}
+          search={
+            draft.path
+              ? { path: draft.path, draft: draft.id }
+              : { draft: draft.id }
+          }
           className={LINK_BUTTON}
         >
           {t("draft.openWritten")}
@@ -151,7 +155,7 @@ function PrimaryAction({
         <Link
           to="/docs/$projectId"
           params={{ projectId }}
-          search={{ path: draft.path }}
+          search={draft.path ? { path: draft.path } : {}}
           className={LINK_BUTTON}
         >
           {t("draft.openFile")}
@@ -246,7 +250,7 @@ function StateCard({
           <Link
             to="/docs/$projectId"
             params={{ projectId }}
-            search={{ path: draft.path }}
+            search={draft.path ? { path: draft.path } : {}}
             className={LINK_BUTTON}
           >
             {t("draft.openEditor")}
@@ -396,7 +400,7 @@ function useOpenWhenSucceeded(draft: SpecDraft | undefined, projectId: string) {
   const state = draft?.state;
   const path = draft?.path;
   useEffect(() => {
-    if (state === undefined || path === undefined) {
+    if (state === undefined || path === undefined || path === null) {
       return;
     }
     const before = seen.current;

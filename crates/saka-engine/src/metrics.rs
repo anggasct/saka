@@ -55,6 +55,7 @@ pub struct Counters {
     diagnostic_checks: Mutex<BTreeMap<(String, String), u64>>,
     intake_changes: Mutex<BTreeMap<(String, String), u64>>,
     architect_code_checkouts: Mutex<BTreeMap<(String, String), u64>>,
+    architect_conversations: Mutex<BTreeMap<(String, String), u64>>,
     chat_actions: Mutex<BTreeMap<(String, String), u64>>,
     review_requests: Mutex<BTreeMap<(String, String), u64>>,
     review_verdicts: Mutex<BTreeMap<(String, String), u64>>,
@@ -260,6 +261,10 @@ impl Counters {
 
     pub(crate) fn architect_code_checkout(&self, outcome: &str) {
         bump(&self.architect_code_checkouts, outcome, "");
+    }
+
+    pub(crate) fn architect_conversation(&self, outcome: &str) {
+        bump(&self.architect_conversations, outcome, "");
     }
 
     pub(crate) fn review_verdict(&self, outcome: &str, basis: &str) {
@@ -494,6 +499,7 @@ pub struct MetricsSnapshot {
     pub diagnostic_checks: Vec<(String, String, u64)>,
     pub intake_changes: Vec<(String, u64)>,
     pub architect_code_checkouts: Vec<(String, u64)>,
+    pub architect_conversations: Vec<(String, u64)>,
     pub chat_actions: Vec<(String, String, u64)>,
     pub review_requests: Vec<(String, u64)>,
     pub review_verdicts: Vec<(String, String, u64)>,
@@ -749,6 +755,10 @@ impl Engine {
                 .map(|(outcome, _, n)| (outcome, n))
                 .collect(),
             architect_code_checkouts: copy(&self.counters.architect_code_checkouts)
+                .into_iter()
+                .map(|(outcome, _, n)| (outcome, n))
+                .collect(),
+            architect_conversations: copy(&self.counters.architect_conversations)
                 .into_iter()
                 .map(|(outcome, _, n)| (outcome, n))
                 .collect(),

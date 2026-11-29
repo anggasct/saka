@@ -145,6 +145,7 @@ impl Engine {
                 path,
                 &written.commit,
                 &written.bytes,
+                SpecOrigin::Manual,
                 cause,
             )
             .await?;
@@ -255,6 +256,10 @@ impl Engine {
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "keeps registration context explicit"
+    )]
     pub(crate) async fn register_saved(
         &self,
         project: &saka_core::model::Project,
@@ -262,6 +267,7 @@ impl Engine {
         path: &str,
         commit: &str,
         bytes: &[u8],
+        origin: SpecOrigin,
         cause: &Cause,
     ) -> Result<(Option<SpecView>, Option<SpecProblem>)> {
         let text = String::from_utf8_lossy(bytes);
@@ -291,7 +297,7 @@ impl Engine {
             path,
             source_commit: commit,
             bytes,
-            origin: SpecOrigin::Manual,
+            origin,
         };
         match self.register_at(project, repo, file, cause, None).await {
             Ok((view, _)) => Ok((Some(view), None)),

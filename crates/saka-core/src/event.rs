@@ -30,10 +30,10 @@ use crate::vocab::{
     DeviceKind, DraftFailureCode, DraftLocale, DraftMode, Effect, ExternalCause, GateOutcome,
     GateSource, HookActionKind, HookEvent, HookMode, HookRunState, InboxSubject, IncidentCause,
     IncidentResolution, IncidentSeverity, IncidentState, InterruptBy, IssueCause, IssueClosedBy,
-    IssueIntakeState, IssueLane, LintOutcome, MatchKind, MergeMethod, OnFailure, PairingPurpose,
-    PermissionState, RegressionOutcome, RelinkCause, ReloadTrigger, ResumeCause, ResumeReason,
-    ReviewBasis, ReviewEvent, ReviewOutcome, SessionState, SignalStatus, SpecOrigin, Stage,
-    StagePhase, SupersedeReason, TargetKind, TokenInvalidCause, Trigger, WorkKind,
+    IssueIntakeState, IssueLane, LintOutcome, LintScope, MatchKind, MergeMethod, OnFailure,
+    PairingPurpose, PermissionState, RegressionOutcome, RelinkCause, ReloadTrigger, ResumeCause,
+    ResumeReason, ReviewBasis, ReviewEvent, ReviewOutcome, SessionState, SignalStatus, SpecOrigin,
+    Stage, StagePhase, SupersedeReason, TargetKind, TokenInvalidCause, Trigger, WorkKind,
 };
 use crate::workflow::Workflow;
 
@@ -243,8 +243,8 @@ pub enum Event {
     SpecDraftRequested {
         spec_draft_id: SpecDraftId,
         project_id: ProjectId,
-        path: String,
-        slug: String,
+        path: Option<String>,
+        slug: Option<String>,
         idea: String,
         locale: DraftLocale,
         mode: DraftMode,
@@ -282,6 +282,8 @@ pub enum Event {
         session_id: SessionId,
         turn: u32,
         outcome: LintOutcome,
+        scope: LintScope,
+        files: Option<u32>,
         bytes: Option<u64>,
         content_hash: Option<String>,
         issue_codes: Vec<String>,
@@ -304,9 +306,12 @@ pub enum Event {
     SpecDraftSucceeded {
         spec_draft_id: SpecDraftId,
         attempt_id: SpecDraftAttemptId,
-        spec_id: SpecId,
-        revision_id: SpecRevisionId,
-        commit: String,
+        spec_id: Option<SpecId>,
+        revision_id: Option<SpecRevisionId>,
+        commit: Option<String>,
+        specs: Vec<crate::model::RegisteredSpec>,
+        register_problems: Vec<Value>,
+        closed: bool,
     },
     #[serde(rename = "spec.draft.failed")]
     SpecDraftFailed {

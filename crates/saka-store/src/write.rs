@@ -928,14 +928,16 @@ fn draft(tx: &Transaction<'_>, d: &Draft, packets: &[(SpecDraftAttemptId, String
     let x = &d.draft;
     tx.execute(
         "INSERT INTO spec_draft (id, project_id, path, slug, idea, locale, mode, target_kind, context_paths, state,
-           attempt, current_attempt_id, retries, queued_at, awaiting_since, failure, spec_id, commit_sha, version,
-           created_by, created_at, updated_at, finished_at, kind, deployment_id, incident_id)
+           attempt, current_attempt_id, retries, queued_at, awaiting_since, failure, spec_id, commit_sha,
+           registered_specs, version, created_by, created_at, updated_at, finished_at, kind, deployment_id,
+           incident_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-           ?23, ?24, ?25, ?26)
+           ?23, ?24, ?25, ?26, ?27)
          ON CONFLICT (id) DO UPDATE SET state = excluded.state, attempt = excluded.attempt,
            current_attempt_id = excluded.current_attempt_id, retries = excluded.retries,
            queued_at = excluded.queued_at, awaiting_since = excluded.awaiting_since, failure = excluded.failure, spec_id = excluded.spec_id,
-           commit_sha = excluded.commit_sha, version = excluded.version, updated_at = excluded.updated_at,
+           commit_sha = excluded.commit_sha, registered_specs = excluded.registered_specs,
+           version = excluded.version, updated_at = excluded.updated_at,
            finished_at = excluded.finished_at",
         params![
             x.id.to_string(),
@@ -956,6 +958,7 @@ fn draft(tx: &Transaction<'_>, d: &Draft, packets: &[(SpecDraftAttemptId, String
             x.failure.as_ref().map(to_json).transpose()?,
             x.spec_id.map(|id| id.to_string()),
             x.commit_sha,
+            to_json(&x.registered_specs)?,
             i64_of(x.version)?,
             x.created_by,
             x.created_at.0,
@@ -1025,8 +1028,8 @@ fn draft(tx: &Transaction<'_>, d: &Draft, packets: &[(SpecDraftAttemptId, String
 fn lint_round(tx: &Transaction<'_>, project: ProjectId, r: &LintRound) -> Result<()> {
     tx.execute(
         "INSERT INTO spec_draft_lint_round (attempt_id, round, spec_draft_id, project_id, session_id, turn, outcome,
-           bytes, content, content_hash, parser_version, issues, decisions_open, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+           scope, files, bytes, content, content_hash, parser_version, issues, decisions_open, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT DO NOTHING",
         params![
             r.attempt_id.to_string(),
@@ -1036,6 +1039,8 @@ fn lint_round(tx: &Transaction<'_>, project: ProjectId, r: &LintRound) -> Result
             r.session_id.to_string(),
             r.turn,
             r.outcome.as_str(),
+            r.scope.as_str(),
+            r.files,
             r.bytes.map(i64_of).transpose()?,
             r.content,
             r.content_hash,

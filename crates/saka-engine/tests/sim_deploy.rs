@@ -1115,10 +1115,13 @@ mod recovery {
         assert_eq!(draft.draft.kind, WorkKind::Bugfix);
         assert_eq!(draft.draft.deployment_id, Some(failed.id));
         assert_eq!(
-            draft.draft.path,
-            format!(
-                "docs/specs/bugfix-deploy-staging-{}.md",
-                &failed.sha.clone().unwrap()[..7]
+            draft.draft.path.as_deref(),
+            Some(
+                format!(
+                    "docs/specs/bugfix-deploy-staging-{}.md",
+                    &failed.sha.clone().unwrap()[..7]
+                )
+                .as_str()
             )
         );
         let idea = &draft.draft.idea;

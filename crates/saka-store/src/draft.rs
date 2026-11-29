@@ -50,6 +50,7 @@ fn spec_draft(row: &Row<'_>) -> Result<SpecDraft> {
         failure: opt_json(row, "failure")?,
         spec_id: opt_uuid(row, "spec_id")?.map(SpecId),
         commit_sha: row.get("commit_sha")?,
+        registered_specs: json(row, "registered_specs")?,
         version: u64_col(row, "version")?,
         created_by: row.get("created_by")?,
         created_at: ts(row, "created_at")?,
@@ -82,8 +83,8 @@ fn attempt(row: &Row<'_>) -> Result<SpecDraftAttempt> {
 }
 
 const ROUND_COLUMNS: &str =
-    "r.attempt_id, r.round, r.spec_draft_id, r.session_id, r.turn, r.outcome, r.bytes,
-    r.content, r.content_hash, r.parser_version, r.issues, r.decisions_open, r.created_at";
+    "r.attempt_id, r.round, r.spec_draft_id, r.session_id, r.turn, r.outcome, r.scope, r.files,
+    r.bytes, r.content, r.content_hash, r.parser_version, r.issues, r.decisions_open, r.created_at";
 
 fn round(row: &Row<'_>) -> Result<LintRound> {
     let bytes: Option<i64> = row.get("bytes")?;
@@ -94,6 +95,10 @@ fn round(row: &Row<'_>) -> Result<LintRound> {
         session_id: SessionId(uuid(row, "session_id")?),
         turn: u32_col(row, "turn")?,
         outcome: vocab(row, "outcome")?,
+        scope: vocab(row, "scope")?,
+        files: row
+            .get::<_, Option<i64>>("files")?
+            .map(|f| u32::try_from(f).unwrap_or(0)),
         bytes: bytes.map(|b| u64::try_from(b).unwrap_or(0)),
         content: row.get("content")?,
         content_hash: row.get("content_hash")?,
@@ -255,7 +260,8 @@ pub fn load_drafts(conn: &Connection, set: DraftSet<'_>) -> Result<Vec<Draft>> {
             d.decisions.push(r);
         }
     }
-    let marks = "SELECT r.attempt_id, r.round, r.session_id, r.turn, r.outcome, r.spec_draft_id
+    let marks = "SELECT r.attempt_id, r.round, r.session_id, r.turn, r.outcome, r.scope, r.files,
+         r.spec_draft_id
          FROM spec_draft_lint_round r JOIN spec_draft_attempt a ON a.id = r.attempt_id";
     let sql = format!(
         "{marks} WHERE r.spec_draft_id IN ({selection}) ORDER BY a.attempt DESC, r.round DESC"
@@ -273,6 +279,10 @@ pub fn load_drafts(conn: &Connection, set: DraftSet<'_>) -> Result<Vec<Draft>> {
                 session_id: SessionId(uuid(row, "session_id")?),
                 turn: u32_col(row, "turn")?,
                 outcome: vocab(row, "outcome")?,
+                scope: vocab(row, "scope")?,
+                files: row
+                    .get::<_, Option<i64>>("files")?
+                    .map(|f| u32::try_from(f).unwrap_or(0)),
             });
         }
     }
@@ -440,6 +450,42 @@ pub fn live_draft_at(
         params![project.0.to_string(), path],
         |row| Ok(SpecDraftId(uuid(row, "id")?)),
     )
+}
+
+pub fn conversation_count(conn: &Connection, project: ProjectId) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM spec_draft WHERE project_id = ?1 AND target_kind = 'none'
+           AND state NOT IN ('succeeded','cancelled')",
+        [project.0.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
+pub fn register_problems(conn: &Connection, id: SpecDraftId) -> Result<Vec<Value>> {
+    let payload: Option<Value> = one(
+        conn,
+        "SELECT payload FROM event WHERE stream_type = 'spec_draft' AND stream_id = ?1
+           AND kind = 'spec.draft.succeeded' ORDER BY seq DESC LIMIT 1",
+        &[&id.0.to_string()],
+        |row| json(row, "payload"),
+    )?;
+    Ok(payload
+        .and_then(|p| {
+            p.get("register_problems")
+                .and_then(Value::as_array)
+                .cloned()
+        })
+        .unwrap_or_default())
+}
+
+pub fn spec_paths(conn: &Connection, project: ProjectId) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT path FROM spec WHERE project_id = ?1 ORDER BY path")?;
+    let mut rows = stmt.query([project.0.to_string()])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(row.get(0)?);
+    }
+    Ok(out)
 }
 
 pub fn active_count(conn: &Connection) -> Result<i64> {

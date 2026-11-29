@@ -313,6 +313,21 @@ impl Rule {
 }
 
 pub const ARCHITECT_READ_TOOLS: &[&str] = &["Read", "Glob", "Grep", "LS", "TodoWrite"];
+
+#[must_use]
+pub fn read_denied(operator: &Policy, path: &str) -> bool {
+    let request = ToolRequest {
+        tool: "Read".to_string(),
+        command: None,
+        path: Some(RequestPath {
+            path: path.to_string(),
+            inside_worktree: true,
+            through_symlink: false,
+            in_reference: false,
+        }),
+    };
+    operator.first(Effect::Deny, &request).is_some()
+}
 pub const ARCHITECT_WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit"];
 pub const ARCHITECT_READ: &str = "read";
 pub const ARCHITECT_TARGET: &str = "target";
@@ -1551,6 +1566,73 @@ mod architect_tests {
                 prop_assert_eq!(bare.effect, Effect::Allow);
             }
         }
+    }
+
+    #[test]
+    fn architect_session_table_reads_anywhere_and_writes_only_project_markdown() {
+        let op = Policy::compile(&[
+            RuleSpec {
+                id: "deny-secret".into(),
+                effect: Effect::Deny,
+                tools: vec!["Read".into(), "Glob".into(), "Grep".into()],
+                paths: vec!["private/**".into(), "**/.env".into()],
+                commands: vec![],
+            },
+            RuleSpec {
+                id: "allow-all".into(),
+                effect: Effect::Allow,
+                tools: vec!["Write".into(), "Edit".into(), "Bash".into()],
+                paths: vec!["**".into()],
+                commands: vec!["*".into()],
+            },
+        ])
+        .unwrap();
+        let cases: &[(&str, &str, bool, bool, Effect)] = &[
+            ("Read", "README.md", true, false, Effect::Allow),
+            ("Read", "other/notes.md", true, false, Effect::Allow),
+            ("Read", "src/main.rs", true, false, Effect::Allow),
+            ("Read", "private/secret.md", true, false, Effect::Deny),
+            ("Read", "docs/.env", true, false, Effect::Deny),
+            ("Read", "/etc/passwd", false, false, Effect::Deny),
+            ("Write", "docs/note.md", true, false, Effect::Allow),
+            ("Edit", "docs/specs/chat.md", true, false, Effect::Allow),
+            (
+                "MultiEdit",
+                "docs/sub/guide.markdown",
+                true,
+                false,
+                Effect::Allow,
+            ),
+            ("Write", "other/note.md", true, false, Effect::Deny),
+            ("Write", "docs/saka.toml", true, false, Effect::Deny),
+            ("Write", "docs/code.rs", true, false, Effect::Deny),
+            ("Write", "docs/link.md", true, true, Effect::Deny),
+            ("Write", "docs/.git/config.md", true, false, Effect::Deny),
+            ("Write", "docs/../escape.md", true, false, Effect::Deny),
+            ("Write", "/abs/docs/a.md", false, false, Effect::Deny),
+            ("Write", "/abs/docs/a.md", true, false, Effect::Deny),
+        ];
+        for (tool, path, inside, symlink, expected) in cases {
+            let req = ToolRequest {
+                tool: (*tool).into(),
+                command: None,
+                path: Some(RequestPath {
+                    path: (*path).into(),
+                    inside_worktree: *inside,
+                    through_symlink: *symlink,
+                    in_reference: false,
+                }),
+            };
+            let decision = architect_session(&req, "docs", &op);
+            assert_eq!(
+                decision.effect, *expected,
+                "{tool} {path} inside={inside} symlink={symlink}"
+            );
+        }
+        assert!(read_denied(&op, "private/secret.md"));
+        assert!(read_denied(&op, "docs/.env"));
+        assert!(!read_denied(&op, "docs/note.md"));
+        assert!(!read_denied(&op, "other/readme.md"));
     }
 }
 

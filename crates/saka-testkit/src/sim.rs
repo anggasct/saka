@@ -116,6 +116,7 @@ pub fn without_fix() -> saka_core::workflow::Workflow {
 pub fn draft_config() -> DraftConfig {
     DraftConfig {
         max_active: 1,
+        max_conversations: 5,
         lint_rounds: 4,
         session_idle_ms: 72 * 3_600_000,
         budget: saka_core::model::Budget {
@@ -693,6 +694,27 @@ impl Sim {
         )
     }
 
+    pub fn create_chat(&self, message: &str, context_paths: &[&str]) -> Result<Draft, EngineError> {
+        let engine = self.engine();
+        let cause = engine.cause("human:operator:local");
+        self.rt.block_on(engine.create_spec_draft(
+            self.project_id,
+            NewSpecDraft {
+                path: None,
+                idea: message.into(),
+                locale: saka_core::vocab::DraftLocale::En,
+                mode: DraftMode::Session,
+                target_kind: TargetKind::None,
+                kind: None,
+                context_paths: context_paths.iter().map(|p| (*p).to_string()).collect(),
+                deployment_id: None,
+                incident_id: None,
+            },
+            &cause,
+            None,
+        ))
+    }
+
     pub fn revise_session(&self, path: &str, idea: &str) -> Result<Draft, EngineError> {
         self.create_draft_as(DraftMode::Session, TargetKind::Revise, path, idea, &[])
     }
@@ -710,12 +732,12 @@ impl Sim {
         self.rt.block_on(engine.create_spec_draft(
             self.project_id,
             NewSpecDraft {
-                path: path.into(),
+                path: Some(path.into()),
                 idea: idea.into(),
                 locale: saka_core::vocab::DraftLocale::En,
                 mode,
                 target_kind,
-                kind: saka_core::vocab::WorkKind::Feature,
+                kind: Some(saka_core::vocab::WorkKind::Feature),
                 context_paths: context_paths.iter().map(|p| (*p).to_string()).collect(),
                 deployment_id: None,
                 incident_id: None,
