@@ -31,7 +31,6 @@ macro_rules! tracker_intake_columns {
     };
 }
 
-#[cfg(test)]
 macro_rules! tracker_decision_mirror_columns {
     () => {
         tracker_decision_mirror_columns!("")

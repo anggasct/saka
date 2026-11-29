@@ -888,6 +888,18 @@ pub(super) fn apply(t: &mut Task, event: &Event, now: Timestamp) {
         | E::IssueIntakeDismissed { .. }
         | E::IssueIntakeCommentPosted { .. }
         | E::IssueIntakeIssueClosed { .. }
+        | E::TrackerIntakeAccepted { .. }
+        | E::TrackerIntakeLinked { .. }
+        | E::TrackerIntakeStateChanged { .. }
+        | E::TrackerIntakeStateSynced { .. }
+        | E::TrackerIntakeFailed { .. }
+        | E::TrackerIntakeRetried { .. }
+        | E::TrackerIntakeDismissed { .. }
+        | E::TrackerIntakeCommentPosted { .. }
+        | E::TrackerIntakeLinkAttached { .. }
+        | E::TrackerIntakeItemClosed { .. }
+        | E::TrackerDecisionMirrored { .. }
+        | E::TrackerDecisionAnswered { .. }
         | E::SpecDraftRequested { .. }
         | E::SpecDraftAttemptStarted { .. }
         | E::SpecDraftPacketRendered { .. }

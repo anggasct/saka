@@ -210,6 +210,9 @@ impl Engine {
         let ws_repo = workspace.as_ref().map(Workspace::as_repo);
         let mut bindings = Vec::new();
         if let Some(config) = &config {
+            if let Err(tracker_issues) = self.checked_tracker(config) {
+                issues.extend(tracker_issues);
+            }
             let mut resolved = Vec::new();
             for entry in &config.repos {
                 match self.resolve_binding(entry, ws_repo.as_ref()).await? {

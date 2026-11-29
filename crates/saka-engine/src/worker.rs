@@ -422,6 +422,24 @@ impl Engine {
         if job.kind == JobKind::ScmIssueClose {
             return self.issue_close_job(job).await;
         }
+        if job.kind == JobKind::TrackerScan {
+            return self.tracker_scan_job(job).await;
+        }
+        if job.kind == JobKind::TrackerRender {
+            return self.tracker_render_job(job).await;
+        }
+        if job.kind == JobKind::TrackerComment {
+            return self.tracker_comment_job(job).await;
+        }
+        if job.kind == JobKind::TrackerSyncState {
+            return self.tracker_sync_state_job(job).await;
+        }
+        if job.kind == JobKind::TrackerAttachLink {
+            return self.tracker_attach_link_job(job).await;
+        }
+        if job.kind == JobKind::TrackerClose {
+            return self.tracker_close_job(job).await;
+        }
         if job.kind == JobKind::IncidentDraft {
             return self.incident_draft_job(job).await;
         }
@@ -511,6 +529,12 @@ impl Engine {
             | JobKind::IntakeIssueRender
             | JobKind::ScmIssueComment
             | JobKind::ScmIssueClose
+            | JobKind::TrackerScan
+            | JobKind::TrackerRender
+            | JobKind::TrackerComment
+            | JobKind::TrackerSyncState
+            | JobKind::TrackerAttachLink
+            | JobKind::TrackerClose
             | JobKind::IncidentDraft
             | JobKind::ScmUserLinkPoll
             | JobKind::ScmUserLinkRefresh

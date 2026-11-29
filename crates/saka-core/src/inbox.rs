@@ -10,6 +10,7 @@ use crate::incident::Incident;
 use crate::issue_intake::{IssueIntake, MANUAL_RETRY_LIMIT};
 use crate::model::{Blocker, DecisionRequest, Draft, PermissionRequest, Spec, Task};
 use crate::task::{auto_merge_enabled, merge_ready};
+use crate::tracker_intake::TrackerIntake;
 use crate::vocab::{
     BlockerCode, DecisionState, DeploymentState, InboxActionKind, InboxKind, InboxState,
     InboxSubject, IncidentState, IssueIntakeState, OnFailure, PermissionState, SpecState, Stage,
@@ -22,6 +23,7 @@ pub enum Source<'a> {
     Draft(&'a Draft),
     Spec(&'a Spec),
     Intake(&'a IssueIntake),
+    TrackerIntake(&'a TrackerIntake),
     Deployment(&'a Deployment, bool),
     Incident(&'a Incident, bool),
 }
@@ -61,6 +63,7 @@ pub fn scope(source: Source<'_>) -> Scope {
         Source::Draft(draft) => Scope::Draft(draft.id()),
         Source::Spec(spec) => Scope::Spec(spec.id),
         Source::Intake(intake) => Scope::Intake(intake.id),
+        Source::TrackerIntake(intake) => Scope::Intake(intake.id),
         Source::Deployment(deployment, _) => Scope::Deployment(deployment.id),
         Source::Incident(incident, _) => Scope::Incident(incident.id),
     }
@@ -76,6 +79,7 @@ pub fn desired(source: Source<'_>, ceilings: &Ceilings) -> Vec<InboxDraft> {
         Source::Draft(draft) => for_draft(draft),
         Source::Spec(spec) => for_spec(spec),
         Source::Intake(intake) => for_intake(intake),
+        Source::TrackerIntake(intake) => for_tracker_intake(intake),
         Source::Deployment(deployment, gated) => for_deployment(deployment, gated),
         Source::Incident(incident, listed) => for_incident(incident, listed),
     }
@@ -361,6 +365,51 @@ fn for_intake(intake: &IssueIntake) -> Vec<InboxDraft> {
         spec_id: intake.spec_id,
         params: json!({
             "issue": { "url": intake.url, "number": intake.number, "title": intake.title },
+            "code": failure.code,
+            "failure": failure.params,
+            "lane": intake.lane,
+            "kind": intake.kind,
+            "retries": intake.retries,
+            "can_retry": can_retry,
+        }),
+        action: InboxAction {
+            kind: if can_retry {
+                InboxActionKind::RetryIntake
+            } else {
+                InboxActionKind::DismissIntake
+            },
+            params: json!({ "intake_id": intake.id }),
+        },
+    }]
+}
+
+fn for_tracker_intake(intake: &TrackerIntake) -> Vec<InboxDraft> {
+    let Some(failure) = intake
+        .failure
+        .as_ref()
+        .filter(|_| intake.state == IssueIntakeState::Failed)
+    else {
+        return Vec::new();
+    };
+    let can_retry = intake.retries < MANUAL_RETRY_LIMIT;
+    vec![InboxDraft {
+        kind: InboxKind::Intake,
+        subject: InboxSubject::Intake,
+        source_id: intake.id.to_string(),
+        state: InboxState::Open,
+        project_id: intake.project_id,
+        work_item_id: None,
+        spec_id: intake.spec_id,
+        params: json!({
+            "tracker": {
+                "integration_id": intake.integration_id,
+                "provider": intake.provider,
+                "container_id": intake.container_id,
+                "external_id": intake.external_id,
+                "display_key": intake.display_key,
+                "url": intake.url,
+                "title": intake.title,
+            },
             "code": failure.code,
             "failure": failure.params,
             "lane": intake.lane,

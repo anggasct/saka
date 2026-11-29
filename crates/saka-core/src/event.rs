@@ -256,6 +256,85 @@ pub enum Event {
         intake_id: IssueIntakeId,
         by: IssueClosedBy,
     },
+    #[serde(rename = "intake.tracker.accepted")]
+    TrackerIntakeAccepted {
+        intake_id: IssueIntakeId,
+        project_id: ProjectId,
+        integration_id: String,
+        provider: String,
+        container_id: String,
+        external_id: String,
+        display_key: String,
+        repo_id: Option<RepoId>,
+        url: String,
+        title: String,
+        author: String,
+        lane: IssueLane,
+        kind: WorkKind,
+        cause: IssueCause,
+        actor: String,
+    },
+    #[serde(rename = "intake.tracker.linked")]
+    TrackerIntakeLinked {
+        intake_id: IssueIntakeId,
+        spec_id: Option<SpecId>,
+        draft_id: Option<SpecDraftId>,
+    },
+    #[serde(rename = "intake.tracker.state_changed")]
+    TrackerIntakeStateChanged {
+        intake_id: IssueIntakeId,
+        from: IssueIntakeState,
+        to: IssueIntakeState,
+    },
+    #[serde(rename = "intake.tracker.state_synced")]
+    TrackerIntakeStateSynced {
+        intake_id: IssueIntakeId,
+        synced_state: String,
+    },
+    #[serde(rename = "intake.tracker.failed")]
+    TrackerIntakeFailed {
+        intake_id: IssueIntakeId,
+        code: String,
+        params: Value,
+    },
+    #[serde(rename = "intake.tracker.retried")]
+    TrackerIntakeRetried {
+        intake_id: IssueIntakeId,
+        retries: u32,
+    },
+    #[serde(rename = "intake.tracker.dismissed")]
+    TrackerIntakeDismissed {
+        intake_id: IssueIntakeId,
+        reason: Option<String>,
+    },
+    #[serde(rename = "intake.tracker.comment_posted")]
+    TrackerIntakeCommentPosted {
+        intake_id: IssueIntakeId,
+        event: String,
+    },
+    #[serde(rename = "intake.tracker.link_attached")]
+    TrackerIntakeLinkAttached {
+        intake_id: IssueIntakeId,
+        url: String,
+    },
+    #[serde(rename = "intake.tracker.item_closed")]
+    TrackerIntakeItemClosed {
+        intake_id: IssueIntakeId,
+        by: IssueClosedBy,
+    },
+    #[serde(rename = "intake.tracker.decision_mirrored")]
+    TrackerDecisionMirrored {
+        intake_id: IssueIntakeId,
+        decision_id: DecisionRequestId,
+        token: String,
+    },
+    #[serde(rename = "intake.tracker.decision_answered")]
+    TrackerDecisionAnswered {
+        intake_id: IssueIntakeId,
+        decision_id: DecisionRequestId,
+        token: String,
+        actor: String,
+    },
 
     #[serde(rename = "spec.draft.requested")]
     SpecDraftRequested {
@@ -1328,7 +1407,19 @@ impl Event {
             | E::IssueIntakeRetried { intake_id, .. }
             | E::IssueIntakeDismissed { intake_id, .. }
             | E::IssueIntakeCommentPosted { intake_id, .. }
-            | E::IssueIntakeIssueClosed { intake_id, .. } => Stream::IssueIntake(*intake_id),
+            | E::IssueIntakeIssueClosed { intake_id, .. }
+            | E::TrackerIntakeAccepted { intake_id, .. }
+            | E::TrackerIntakeLinked { intake_id, .. }
+            | E::TrackerIntakeStateChanged { intake_id, .. }
+            | E::TrackerIntakeStateSynced { intake_id, .. }
+            | E::TrackerIntakeFailed { intake_id, .. }
+            | E::TrackerIntakeRetried { intake_id, .. }
+            | E::TrackerIntakeDismissed { intake_id, .. }
+            | E::TrackerIntakeCommentPosted { intake_id, .. }
+            | E::TrackerIntakeLinkAttached { intake_id, .. }
+            | E::TrackerIntakeItemClosed { intake_id, .. }
+            | E::TrackerDecisionMirrored { intake_id, .. }
+            | E::TrackerDecisionAnswered { intake_id, .. } => Stream::IssueIntake(*intake_id),
             E::SpecDraftRequested { spec_draft_id, .. }
             | E::SpecDraftAttemptStarted { spec_draft_id, .. }
             | E::SpecDraftPacketRendered { spec_draft_id, .. }

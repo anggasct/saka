@@ -1,10 +1,13 @@
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use saka_core::time::Timestamp;
 use saka_ports::{
-    Clock, MAX_SIGNALS, MAX_TRACKER_ITEMS, PortError, PortResult, PostedTrackerComment, Scm,
-    TrackerCapabilities, TrackerCloseOutcome, TrackerItem, TrackerItemListing, TrackerItemRef,
-    TrackerItemSummary, TrackerListQuery, TrackerSignal, TrackerSignalKind, TrackerWebhookDelivery,
-    WebhookTarget, WorkTracker, check_comment_body, clip_tracker_body,
+    Clock, ExternalLink, MAX_SIGNALS, MAX_TRACKER_ITEMS, PortError, PortResult,
+    PostedTrackerComment, Scm, TrackerCapabilities, TrackerCloseOutcome, TrackerItem,
+    TrackerItemListing, TrackerItemRef, TrackerItemSummary, TrackerListQuery, TrackerSignal,
+    TrackerSignalKind, TrackerState, TrackerWebhookDelivery, WebhookTarget, WorkTracker,
+    check_comment_body, clip_tracker_body,
 };
 use serde_json::json;
 
@@ -61,6 +64,42 @@ pub(super) struct StoredIssue {
 }
 
 #[derive(Debug, Clone)]
+struct StoredTrackerItem {
+    integration_id: String,
+    container_id: String,
+    external_id: String,
+    display_key: String,
+    spec: IssueSpec,
+    state_name: String,
+    closed: bool,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+    links: Vec<ExternalLink>,
+    state_history: Vec<String>,
+}
+
+impl StoredTrackerItem {
+    fn summary(&self) -> TrackerItemSummary {
+        TrackerItemSummary {
+            external_id: self.external_id.clone(),
+            display_key: self.display_key.clone(),
+            title: self.spec.title.clone(),
+            url: format!(
+                "https://tracker.test/{}/{}/{}",
+                self.integration_id, self.container_id, self.external_id
+            ),
+            author: self.spec.author.clone(),
+            state_name: self.state_name.clone(),
+            state_closed: self.closed,
+            labels: self.spec.labels.clone(),
+            confidential: self.spec.confidential,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct Issues {
     all: Vec<StoredIssue>,
     signals: Vec<(String, u64, TrackerSignal)>,
@@ -73,6 +112,13 @@ pub(super) struct Issues {
     closes_refused: bool,
     confidential_items: bool,
     listings: u32,
+    tracker_caps: HashMap<String, TrackerCapabilities>,
+    tracker_items: Vec<StoredTrackerItem>,
+    tracker_signals: Vec<(String, String, String, TrackerSignal)>,
+    tracker_comments: Vec<(String, String, String, String)>,
+    tracker_roles: HashMap<(String, String, String), i64>,
+    tracker_sync_down: bool,
+    tracker_attach_calls: u32,
 }
 
 impl Default for Issues {
@@ -89,6 +135,13 @@ impl Default for Issues {
             closes_refused: false,
             confidential_items: true,
             listings: 0,
+            tracker_caps: HashMap::new(),
+            tracker_items: Vec::new(),
+            tracker_signals: Vec::new(),
+            tracker_comments: Vec::new(),
+            tracker_roles: HashMap::new(),
+            tracker_sync_down: false,
+            tracker_attach_calls: 0,
         }
     }
 }
@@ -283,27 +336,286 @@ impl FakeWorld {
     pub fn set_confidential_issues(&self, supported: bool) {
         self.state().issues.confidential_items = supported;
     }
+
+    pub fn register_tracker(&self, integration_id: &str, caps: TrackerCapabilities) {
+        self.state()
+            .issues
+            .tracker_caps
+            .insert(integration_id.to_string(), caps);
+    }
+
+    pub fn set_tracker_member_role(
+        &self,
+        integration_id: &str,
+        container_id: &str,
+        actor: &str,
+        role: i64,
+    ) {
+        self.state().issues.tracker_roles.insert(
+            (
+                integration_id.to_string(),
+                container_id.to_string(),
+                actor.to_string(),
+            ),
+            role,
+        );
+    }
+
+    pub fn open_tracker_item(
+        &self,
+        integration_id: &str,
+        container_id: &str,
+        external_id: &str,
+        display_key: &str,
+        state_name: &str,
+        spec: IssueSpec,
+    ) {
+        let now = self.clock.now();
+        self.state().issues.tracker_items.push(StoredTrackerItem {
+            integration_id: integration_id.to_string(),
+            container_id: container_id.to_string(),
+            external_id: external_id.to_string(),
+            display_key: display_key.to_string(),
+            spec,
+            state_name: state_name.to_string(),
+            closed: false,
+            created_at: now,
+            updated_at: now,
+            links: Vec::new(),
+            state_history: vec![state_name.to_string()],
+        });
+    }
+
+    pub fn move_tracker_item_state(
+        &self,
+        integration_id: &str,
+        container_id: &str,
+        external_id: &str,
+        actor: &str,
+        to_state: &str,
+    ) {
+        let now = self.clock.now();
+        let mut s = self.state();
+        let from = s
+            .issues
+            .tracker_items
+            .iter_mut()
+            .find(|i| {
+                i.integration_id == integration_id
+                    && i.container_id == container_id
+                    && i.external_id == external_id
+            })
+            .map(|item| {
+                let prev = item.state_name.clone();
+                item.state_name = to_state.to_string();
+                item.updated_at = now;
+                item.state_history.push(to_state.to_string());
+                prev
+            });
+        s.issues.next_signal += 1;
+        let id = format!("activity:{}", s.issues.next_signal);
+        s.issues.tracker_signals.push((
+            integration_id.to_string(),
+            container_id.to_string(),
+            external_id.to_string(),
+            TrackerSignal {
+                id,
+                at: now,
+                actor: actor.to_string(),
+                kind: TrackerSignalKind::StateChanged {
+                    from,
+                    to: to_state.to_string(),
+                },
+            },
+        ));
+    }
+
+    pub fn comment_on_tracker_item(
+        &self,
+        integration_id: &str,
+        container_id: &str,
+        external_id: &str,
+        actor: &str,
+        body: &str,
+    ) {
+        let now = self.clock.now();
+        let mut s = self.state();
+        if let Some(item) = s.issues.tracker_items.iter_mut().find(|i| {
+            i.integration_id == integration_id
+                && i.container_id == container_id
+                && i.external_id == external_id
+        }) {
+            item.updated_at = now;
+        }
+        s.issues.next_signal += 1;
+        let id = format!("comment:{}", s.issues.next_signal);
+        s.issues.tracker_signals.push((
+            integration_id.to_string(),
+            container_id.to_string(),
+            external_id.to_string(),
+            TrackerSignal {
+                id,
+                at: now,
+                actor: actor.to_string(),
+                kind: TrackerSignalKind::Comment {
+                    body: body.to_string(),
+                },
+            },
+        ));
+    }
+
+    pub fn tracker_item_state(
+        &self,
+        integration_id: &str,
+        container_id: &str,
+        external_id: &str,
+    ) -> Option<String> {
+        self.state()
+            .issues
+            .tracker_items
+            .iter()
+            .find(|i| {
+                i.integration_id == integration_id
+                    && i.container_id == container_id
+                    && i.external_id == external_id
+            })
+            .map(|i| i.state_name.clone())
+    }
+
+    pub fn tracker_state_history(
+        &self,
+        integration_id: &str,
+        container_id: &str,
+        external_id: &str,
+    ) -> Vec<String> {
+        self.state()
+            .issues
+            .tracker_items
+            .iter()
+            .find(|i| {
+                i.integration_id == integration_id
+                    && i.container_id == container_id
+                    && i.external_id == external_id
+            })
+            .map(|i| i.state_history.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn tracker_item_links(
+        &self,
+        integration_id: &str,
+        container_id: &str,
+        external_id: &str,
+    ) -> Vec<ExternalLink> {
+        self.state()
+            .issues
+            .tracker_items
+            .iter()
+            .find(|i| {
+                i.integration_id == integration_id
+                    && i.container_id == container_id
+                    && i.external_id == external_id
+            })
+            .map(|i| i.links.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn tracker_item_comments(
+        &self,
+        integration_id: &str,
+        container_id: &str,
+        external_id: &str,
+    ) -> Vec<String> {
+        self.state()
+            .issues
+            .tracker_comments
+            .iter()
+            .filter(|(i, c, e, _)| i == integration_id && c == container_id && e == external_id)
+            .map(|(_, _, _, body)| body.clone())
+            .collect()
+    }
+
+    pub fn set_tracker_sync_unavailable(&self, down: bool) {
+        self.state().issues.tracker_sync_down = down;
+    }
+
+    pub fn tracker_attach_calls(&self) -> u32 {
+        self.state().issues.tracker_attach_calls
+    }
 }
 
 #[async_trait]
 impl WorkTracker for FakeWorld {
-    fn capabilities(&self, _integration_id: &str) -> Option<TrackerCapabilities> {
+    fn capabilities(&self, integration_id: &str) -> Option<TrackerCapabilities> {
+        let s = self.state();
+        if let Some(caps) = s.issues.tracker_caps.get(integration_id) {
+            return Some(*caps);
+        }
         Some(TrackerCapabilities {
             state_trigger: false,
             state_sync: false,
             external_links: false,
             decision_replies: true,
             webhooks: true,
-            confidential_items: self.state().issues.confidential_items,
+            confidential_items: s.issues.confidential_items,
         })
     }
 
     async fn list_items(
         &self,
-        _integration_id: &str,
+        integration_id: &str,
         container_id: &str,
         query: &TrackerListQuery,
     ) -> PortResult<TrackerItemListing> {
+        let custom = self
+            .state()
+            .issues
+            .tracker_caps
+            .get(integration_id)
+            .copied();
+        if let Some(caps) = custom {
+            if !query.state_names.is_empty() && !caps.state_trigger {
+                return Err(PortError::tracker_unsupported("state_trigger"));
+            }
+            let now = self.clock.now();
+            let mut s = self.state();
+            s.call("list_tracker_items");
+            s.issues.listings += 1;
+            s.issues.gate(now)?;
+            let mut found: Vec<TrackerItemSummary> = s
+                .issues
+                .tracker_items
+                .iter()
+                .filter(|i| {
+                    i.integration_id == integration_id
+                        && i.container_id == container_id
+                        && i.updated_at >= query.updated_since
+                })
+                .filter(|i| query.labels.iter().all(|l| i.spec.labels.contains(l)))
+                .filter(|i| {
+                    query.state_names.is_empty()
+                        || query
+                            .state_names
+                            .iter()
+                            .any(|wanted| wanted.eq_ignore_ascii_case(&i.state_name))
+                })
+                .map(StoredTrackerItem::summary)
+                .collect();
+            found.sort_by(|a, b| {
+                a.updated_at
+                    .cmp(&b.updated_at)
+                    .then_with(|| a.external_id.cmp(&b.external_id))
+            });
+            let more = found.len() > MAX_TRACKER_ITEMS;
+            found.truncate(MAX_TRACKER_ITEMS);
+            let resume_from = found.last().map(|i| i.updated_at).filter(|_| more);
+            let next_cursor = resume_from.map(|t| format!("since:{}", t.0));
+            return Ok(TrackerItemListing {
+                items: found,
+                next_cursor,
+                resume_from,
+            });
+        }
         if !query.state_names.is_empty() {
             return Err(PortError::tracker_unsupported("state_trigger"));
         }
@@ -337,6 +649,31 @@ impl WorkTracker for FakeWorld {
     }
 
     async fn get_item(&self, item: &TrackerItemRef) -> PortResult<TrackerItem> {
+        if self
+            .state()
+            .issues
+            .tracker_caps
+            .contains_key(&item.integration_id)
+        {
+            let now = self.clock.now();
+            let mut s = self.state();
+            s.call("tracker_item");
+            s.issues.gate(now)?;
+            let stored = s
+                .issues
+                .tracker_items
+                .iter()
+                .find(|i| {
+                    i.integration_id == item.integration_id
+                        && i.container_id == item.container_id
+                        && i.external_id == item.external_id
+                })
+                .ok_or_else(|| PortError::tracker_item_not_found(&item.external_id))?;
+            return Ok(TrackerItem {
+                summary: stored.summary(),
+                body: clip_tracker_body(&stored.spec.body),
+            });
+        }
         let number = parse_number(&item.external_id)?;
         let now = self.clock.now();
         let mut s = self.state();
@@ -365,6 +702,33 @@ impl WorkTracker for FakeWorld {
         item: &TrackerItemRef,
         since: Timestamp,
     ) -> PortResult<Vec<TrackerSignal>> {
+        if self
+            .state()
+            .issues
+            .tracker_caps
+            .contains_key(&item.integration_id)
+        {
+            let now = self.clock.now();
+            let mut s = self.state();
+            s.call("tracker_signals");
+            s.issues.gate(now)?;
+            let mut found: Vec<TrackerSignal> = s
+                .issues
+                .tracker_signals
+                .iter()
+                .filter(|(i, c, e, sig)| {
+                    *i == item.integration_id
+                        && *c == item.container_id
+                        && *e == item.external_id
+                        && sig.at >= since
+                })
+                .map(|(_, _, _, sig)| sig.clone())
+                .collect();
+            found.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+            let excess = found.len().saturating_sub(MAX_SIGNALS);
+            found.drain(..excess);
+            return Ok(found);
+        }
         let number = parse_number(&item.external_id)?;
         let now = self.clock.now();
         let mut s = self.state();
@@ -385,10 +749,23 @@ impl WorkTracker for FakeWorld {
 
     async fn can_write(
         &self,
-        _integration_id: &str,
-        _container_id: &str,
+        integration_id: &str,
+        container_id: &str,
         actor: &str,
     ) -> PortResult<bool> {
+        let s = self.state();
+        if s.issues.tracker_caps.contains_key(integration_id) {
+            if let Some(&role) = s.issues.tracker_roles.get(&(
+                integration_id.to_string(),
+                container_id.to_string(),
+                actor.to_string(),
+            )) {
+                return Ok(role >= 15);
+            }
+            drop(s);
+            return self.writes(actor);
+        }
+        drop(s);
         self.writes(actor)
     }
 
@@ -398,6 +775,55 @@ impl WorkTracker for FakeWorld {
         body: &str,
     ) -> PortResult<PostedTrackerComment> {
         check_comment_body(body)?;
+        if self
+            .state()
+            .issues
+            .tracker_caps
+            .contains_key(&item.integration_id)
+        {
+            let now = self.clock.now();
+            let mut s = self.state();
+            s.call("post_tracker_comment");
+            if s.issues.tracker_sync_down {
+                return Err(PortError::tracker_unavailable(Some(503), "tracker down"));
+            }
+            let known = s.issues.tracker_items.iter().any(|i| {
+                i.integration_id == item.integration_id
+                    && i.container_id == item.container_id
+                    && i.external_id == item.external_id
+            });
+            if s.issues.comments_refused || !known {
+                return Err(PortError::permanent(
+                    "comment_refused",
+                    json!({ "status": 403 }),
+                ));
+            }
+            s.issues.tracker_comments.push((
+                item.integration_id.clone(),
+                item.container_id.clone(),
+                item.external_id.clone(),
+                body.to_string(),
+            ));
+            s.issues.next_signal += 1;
+            let id = format!("comment:{}", s.issues.next_signal);
+            s.issues.tracker_signals.push((
+                item.integration_id.clone(),
+                item.container_id.clone(),
+                item.external_id.clone(),
+                TrackerSignal {
+                    id: id.clone(),
+                    at: now,
+                    actor: "saka-bot".into(),
+                    kind: TrackerSignalKind::Comment {
+                        body: body.to_string(),
+                    },
+                },
+            ));
+            return Ok(PostedTrackerComment {
+                id: Some(id),
+                url: None,
+            });
+        }
         let number = parse_number(&item.external_id)?;
         let mut s = self.state();
         s.call("post_issue_comment");
@@ -425,6 +851,32 @@ impl WorkTracker for FakeWorld {
     }
 
     async fn close_item(&self, item: &TrackerItemRef) -> PortResult<TrackerCloseOutcome> {
+        if self
+            .state()
+            .issues
+            .tracker_caps
+            .contains_key(&item.integration_id)
+        {
+            let now = self.clock.now();
+            let mut s = self.state();
+            s.call("close_tracker_item");
+            if s.issues.tracker_sync_down {
+                return Err(PortError::tracker_unavailable(Some(503), "tracker down"));
+            }
+            let Some(stored) = s.issues.tracker_items.iter_mut().find(|i| {
+                i.integration_id == item.integration_id
+                    && i.container_id == item.container_id
+                    && i.external_id == item.external_id
+            }) else {
+                return Err(PortError::tracker_item_not_found(&item.external_id));
+            };
+            if stored.closed {
+                return Ok(TrackerCloseOutcome::AlreadyClosed);
+            }
+            stored.closed = true;
+            stored.updated_at = now;
+            return Ok(TrackerCloseOutcome::Closed);
+        }
         let number = parse_number(&item.external_id)?;
         let now = self.clock.now();
         let mut s = self.state();
@@ -444,6 +896,131 @@ impl WorkTracker for FakeWorld {
         s.issues
             .signal(repo, number, now, "saka", TrackerSignalKind::Closed);
         Ok(TrackerCloseOutcome::Closed)
+    }
+
+    async fn list_states(
+        &self,
+        integration_id: &str,
+        _container_id: &str,
+    ) -> PortResult<Vec<TrackerState>> {
+        let caps = WorkTracker::capabilities(self, integration_id);
+        if !caps.is_some_and(|c| c.state_sync) {
+            return Err(PortError::tracker_unsupported("state_sync"));
+        }
+        Ok(vec![
+            TrackerState {
+                id: "st-backlog".into(),
+                name: "Backlog".into(),
+                closed: false,
+            },
+            TrackerState {
+                id: "st-ready".into(),
+                name: "Ready for Spec".into(),
+                closed: false,
+            },
+            TrackerState {
+                id: "st-drafting".into(),
+                name: "Spec Drafting".into(),
+                closed: false,
+            },
+            TrackerState {
+                id: "st-decision".into(),
+                name: "Needs Input".into(),
+                closed: false,
+            },
+            TrackerState {
+                id: "st-approval".into(),
+                name: "Ready for Approval".into(),
+                closed: false,
+            },
+            TrackerState {
+                id: "st-progress".into(),
+                name: "In Progress".into(),
+                closed: false,
+            },
+            TrackerState {
+                id: "st-review".into(),
+                name: "In Review".into(),
+                closed: false,
+            },
+            TrackerState {
+                id: "st-done".into(),
+                name: "Done".into(),
+                closed: true,
+            },
+            TrackerState {
+                id: "st-cancelled".into(),
+                name: "Cancelled".into(),
+                closed: true,
+            },
+        ])
+    }
+
+    async fn transition_state(&self, item: &TrackerItemRef, state_id: &str) -> PortResult<()> {
+        let caps = WorkTracker::capabilities(self, &item.integration_id);
+        if !caps.is_some_and(|c| c.state_sync) {
+            return Err(PortError::tracker_unsupported("state_sync"));
+        }
+        let now = self.clock.now();
+        let mut s = self.state();
+        s.call("transition_tracker_state");
+        if s.issues.tracker_sync_down {
+            return Err(PortError::tracker_unavailable(Some(503), "tracker down"));
+        }
+        let Some(stored) = s.issues.tracker_items.iter_mut().find(|i| {
+            i.integration_id == item.integration_id
+                && i.container_id == item.container_id
+                && i.external_id == item.external_id
+        }) else {
+            return Err(PortError::tracker_item_not_found(&item.external_id));
+        };
+        stored.state_name = state_id.to_string();
+        if state_id.eq_ignore_ascii_case("done") || state_id.eq_ignore_ascii_case("cancelled") {
+            stored.closed = true;
+        }
+        stored.updated_at = now;
+        stored.state_history.push(state_id.to_string());
+        Ok(())
+    }
+
+    async fn list_external_links(&self, item: &TrackerItemRef) -> PortResult<Vec<ExternalLink>> {
+        let caps = WorkTracker::capabilities(self, &item.integration_id);
+        if !caps.is_some_and(|c| c.external_links) {
+            return Err(PortError::tracker_unsupported("external_links"));
+        }
+        let s = self.state();
+        let Some(stored) = s.issues.tracker_items.iter().find(|i| {
+            i.integration_id == item.integration_id
+                && i.container_id == item.container_id
+                && i.external_id == item.external_id
+        }) else {
+            return Err(PortError::tracker_item_not_found(&item.external_id));
+        };
+        Ok(stored.links.clone())
+    }
+
+    async fn attach_link(&self, item: &TrackerItemRef, link: &ExternalLink) -> PortResult<()> {
+        let caps = WorkTracker::capabilities(self, &item.integration_id);
+        if !caps.is_some_and(|c| c.external_links) {
+            return Err(PortError::tracker_unsupported("external_links"));
+        }
+        let mut s = self.state();
+        s.call("attach_tracker_link");
+        if s.issues.tracker_sync_down {
+            return Err(PortError::tracker_unavailable(Some(503), "tracker down"));
+        }
+        let Some(stored) = s.issues.tracker_items.iter_mut().find(|i| {
+            i.integration_id == item.integration_id
+                && i.container_id == item.container_id
+                && i.external_id == item.external_id
+        }) else {
+            return Err(PortError::tracker_item_not_found(&item.external_id));
+        };
+        if !stored.links.iter().any(|l| l.url == link.url) {
+            stored.links.push(link.clone());
+            s.issues.tracker_attach_calls += 1;
+        }
+        Ok(())
     }
 
     fn webhook_configured(&self, integration_id: &str) -> PortResult<bool> {

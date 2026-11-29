@@ -59,6 +59,19 @@ merge_method = "merge"             # merge | squash; rebase is refused (config_m
 # webhook_secret_file = "~/.config/saka/scm/gitlab/webhook-secret"   # the webhook Secret token; 0600, 32..=1024 bytes
 # client_id is not supported for gitlab (config_user_authorship_unsupported)
 
+# External work trackers (for example Plane) connect via WorkTracker so workflows can trigger specs,
+# sync board states, attach PR links, and answer decision requests from ticket comments.
+[[tracker]]
+id = "plane"                       # ^[a-z0-9-]{1,32}$, unique across [[scm]] and [[tracker]]; not "tracker" or "incident"
+provider = "plane"
+web_url = "https://plane.example.com" # default https://app.plane.so; https, or http on a loopback host
+api_url = "https://plane.example.com/api/v1" # default <web_url>/api/v1
+workspace_slug = "acme"
+token_file = "~/.config/saka/tracker/plane/token"   # mode 0600, owned by you (else config_key_file_mode)
+poll_interval_secs = 15            # 5..=300
+# webhook_secret_file = "~/.config/saka/tracker/plane/webhook-secret"   # mode 0600, 32..=1024 bytes
+allowed_actors = []                # optional Plane user UUID allowlist in addition to Member/Admin role (>= 15)
+
 [agent]
 cli = "claude"
 command = "claude"                 # looked up in agent.path

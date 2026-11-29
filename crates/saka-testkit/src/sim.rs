@@ -94,6 +94,7 @@ pub struct SimConfig {
     pub auth_enabled: bool,
     pub workflow_policy: saka_core::workflow::WorkflowPolicy,
     pub workflow: saka_core::workflow::Workflow,
+    pub trackers: Vec<saka_engine::TrackerIntegration>,
     pub public_url: Option<String>,
     pub autonomy_request: Option<saka_core::vocab::Autonomy>,
 }
@@ -221,6 +222,7 @@ impl Default for SimConfig {
             auth_enabled: false,
             workflow_policy: saka_core::workflow::WorkflowPolicy::default(),
             workflow: saka_core::workflow::Workflow::default(),
+            trackers: Vec::new(),
             public_url: None,
             autonomy_request: None,
         }
@@ -409,6 +411,28 @@ impl Sim {
     }
 
     fn start_engine(&mut self) {
+        for t in &self.cfg.trackers {
+            let caps = if t.provider == "plane" {
+                saka_ports::TrackerCapabilities {
+                    state_trigger: true,
+                    state_sync: true,
+                    external_links: true,
+                    decision_replies: true,
+                    webhooks: true,
+                    confidential_items: false,
+                }
+            } else {
+                saka_ports::TrackerCapabilities {
+                    state_trigger: false,
+                    state_sync: false,
+                    external_links: false,
+                    decision_replies: true,
+                    webhooks: true,
+                    confidential_items: t.provider == "gitlab",
+                }
+            };
+            self.world.register_tracker(&t.id, caps);
+        }
         let store = Store::open(
             &self.db(),
             &self.dir.path().join("backups"),
@@ -451,6 +475,7 @@ impl Sim {
                     web_url: SECOND_WEB_URL.into(),
                 },
             ],
+            trackers: self.cfg.trackers.clone(),
             git_identity: saka_core::authorship::GitIdentity {
                 name: "Saka Agent".into(),
                 email: "agent@saka.invalid".into(),

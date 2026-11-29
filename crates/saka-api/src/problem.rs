@@ -97,6 +97,8 @@ fn rejection_status(r: &Rejection) -> StatusCode {
         R::SpecNotReady { .. }
         | R::QuickSpecRenderMismatch
         | R::ScmIntegrationUnknown { .. }
+        | R::TrackerIntegrationUnknown { .. }
+        | R::TrackerCapabilityUnsupported { .. }
         | R::ProjectConfigInvalid { .. }
         | R::ScmRepoInaccessible { .. }
         | R::SecretTooShort

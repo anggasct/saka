@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::scope::PathScope;
-use crate::vocab::{Autonomy, IssueLane, IssueTrigger, Stage, Trigger, WorkKind, WorkflowPreset};
+use crate::vocab::{
+    Autonomy, IssueLane, IssueTrigger, Stage, TrackerIntakeState, TrackerTrigger, Trigger,
+    WorkKind, WorkflowPreset,
+};
 
 pub const MAX_FILTER_ENTRIES: usize = 16;
 pub const MAX_FILTER_BYTES: usize = 100;
@@ -180,6 +183,126 @@ impl IssueEntry {
     }
 }
 
+pub const SYNCABLE_TRACKER_STATES: &[TrackerIntakeState] = &[
+    TrackerIntakeState::Drafting,
+    TrackerIntakeState::AwaitingDecision,
+    TrackerIntakeState::AwaitingApproval,
+    TrackerIntakeState::InProgress,
+    TrackerIntakeState::InReview,
+    TrackerIntakeState::Done,
+    TrackerIntakeState::Dismissed,
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerEntry {
+    pub integration_id: String,
+    pub container_id: String,
+    pub trigger: TrackerTrigger,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_state: Option<String>,
+    pub trigger_label: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub exclude_labels: Vec<String>,
+    #[serde(default)]
+    pub kind_labels: BTreeMap<String, WorkKind>,
+    pub default_kind: WorkKind,
+    #[serde(default)]
+    pub include_confidential: bool,
+    pub max_open: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bugfix: Option<IssueBugfix>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub state_map: BTreeMap<TrackerIntakeState, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_actors: Vec<String>,
+}
+
+impl TrackerEntry {
+    pub fn with_defaults(integration_id: String, container_id: String) -> TrackerEntry {
+        let defaults = IssueEntry::default();
+        TrackerEntry {
+            integration_id,
+            container_id,
+            trigger: TrackerTrigger::Label,
+            trigger_state: None,
+            trigger_label: defaults.trigger_label,
+            labels: defaults.labels,
+            exclude_labels: defaults.exclude_labels,
+            kind_labels: defaults.kind_labels,
+            default_kind: defaults.default_kind,
+            include_confidential: defaults.include_confidential,
+            max_open: defaults.max_open,
+            bugfix: None,
+            state_map: BTreeMap::new(),
+            allowed_actors: Vec::new(),
+        }
+    }
+
+    pub fn screen(&self, candidate: &IssueCandidate<'_>) -> Result<(), IssueSkip> {
+        if !candidate.open {
+            return Err(IssueSkip::Closed);
+        }
+        if candidate.confidential && !self.include_confidential {
+            return Err(IssueSkip::Confidential);
+        }
+        if candidate
+            .labels
+            .iter()
+            .any(|l| contains_ignore_case(&self.exclude_labels, l))
+        {
+            return Err(IssueSkip::Excluded);
+        }
+        if !self
+            .labels
+            .iter()
+            .all(|required| contains_ignore_case(candidate.labels, required))
+        {
+            return Err(IssueSkip::MissingLabel);
+        }
+        Ok(())
+    }
+
+    pub fn is_trigger_label(&self, label: &str) -> bool {
+        self.trigger_label.eq_ignore_ascii_case(label)
+    }
+
+    pub fn is_trigger_state(&self, state: &str) -> bool {
+        self.trigger_state
+            .as_deref()
+            .is_some_and(|wanted| wanted.eq_ignore_ascii_case(state))
+    }
+
+    pub fn kind_for(&self, labels: &[String]) -> WorkKind {
+        labels
+            .iter()
+            .filter_map(|l| self.kind_labels.get(&l.to_lowercase()).copied())
+            .max_by_key(|kind| kind_safety(*kind))
+            .unwrap_or(self.default_kind)
+    }
+
+    pub fn lane_for(&self, kind: WorkKind) -> IssueLane {
+        if kind == WorkKind::Bugfix && self.bugfix.is_some() {
+            IssueLane::Bugfix
+        } else {
+            IssueLane::Draft
+        }
+    }
+
+    pub fn mapped_state(&self, state: TrackerIntakeState) -> Option<&str> {
+        self.state_map.get(&state).map(String::as_str)
+    }
+
+    pub fn actor_allowed(&self, actor: &str) -> bool {
+        self.allowed_actors.is_empty()
+            || self
+                .allowed_actors
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(actor))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workflow {
     pub preset: WorkflowPreset,
@@ -187,6 +310,8 @@ pub struct Workflow {
     pub change_request: Option<ChangeEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<IssueEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracker: Option<TrackerEntry>,
     pub stages: Vec<StageSetting>,
     #[serde(default = "default_fix_rounds")]
     pub fix_rounds: u32,
@@ -316,6 +441,7 @@ impl Workflow {
                 spec: true,
                 change_request: None,
                 issue: None,
+                tracker: None,
                 fix_rounds: DEFAULT_FIX_ROUNDS,
                 ci_reruns: DEFAULT_CI_RERUNS,
                 kinds: BTreeMap::new(),
@@ -332,6 +458,7 @@ impl Workflow {
                 spec: true,
                 change_request: None,
                 issue: None,
+                tracker: None,
                 fix_rounds: DEFAULT_FIX_ROUNDS,
                 ci_reruns: DEFAULT_CI_RERUNS,
                 kinds: BTreeMap::new(),
@@ -343,6 +470,7 @@ impl Workflow {
                 spec: false,
                 change_request: Some(ChangeEntry::default()),
                 issue: None,
+                tracker: None,
                 fix_rounds: DEFAULT_FIX_ROUNDS,
                 ci_reruns: DEFAULT_CI_RERUNS,
                 kinds: BTreeMap::new(),
@@ -357,6 +485,7 @@ impl Workflow {
                 spec: false,
                 change_request: None,
                 issue: None,
+                tracker: None,
                 fix_rounds: DEFAULT_FIX_ROUNDS,
                 ci_reruns: DEFAULT_CI_RERUNS,
                 kinds: BTreeMap::new(),

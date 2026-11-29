@@ -1387,6 +1387,12 @@ impl Engine {
             | K::IntakeIssueRender
             | K::ScmIssueComment
             | K::ScmIssueClose
+            | K::TrackerScan
+            | K::TrackerRender
+            | K::TrackerComment
+            | K::TrackerSyncState
+            | K::TrackerAttachLink
+            | K::TrackerClose
             | K::DeployRun
             | K::DeployVerify
             | K::ScmUserLinkPoll

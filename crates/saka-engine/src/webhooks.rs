@@ -1,6 +1,6 @@
 use saka_core::job::{Job, JobKind};
 use saka_core::time::Timestamp;
-use saka_ports::{PortResult, WebhookDelivery, WebhookTarget};
+use saka_ports::{PortResult, TrackerWebhookDelivery, WebhookDelivery, WebhookTarget};
 use saka_store::{Batch, WebhookDeliveryRow, read};
 use serde_json::json;
 
@@ -151,6 +151,79 @@ impl Engine {
         body: &[u8],
     ) -> PortResult<WebhookDelivery> {
         self.ports.scm.parse_webhook(integration_id, headers, body)
+    }
+
+    pub fn tracker_webhook_configured(&self, integration_id: &str) -> PortResult<bool> {
+        self.ports.tracker.webhook_configured(integration_id)
+    }
+
+    pub fn verify_tracker_webhook(
+        &self,
+        integration_id: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> PortResult<TrackerWebhookDelivery> {
+        self.ports
+            .tracker
+            .verify_webhook(integration_id, headers, body)
+    }
+
+    pub fn accept_tracker_webhook(
+        &self,
+        integration_id: &str,
+        delivery: &TrackerWebhookDelivery,
+    ) -> Result<AcceptedWebhook> {
+        let _guard = self.locked()?;
+        let now = self.now();
+        let accepted = |outcome, change_requests| AcceptedWebhook {
+            delivery_id: delivery.delivery_id.clone(),
+            outcome,
+            change_requests,
+        };
+        let seen = self
+            .store
+            .read(|c| read::webhook_delivery_seen(c, integration_id, &delivery.delivery_id))?;
+        if let Some(n) = seen {
+            self.counters.webhook(
+                integration_id,
+                &delivery.event,
+                WebhookOutcome::Duplicate.as_str(),
+            );
+            return Ok(accepted(WebhookOutcome::Duplicate, n));
+        }
+        let row_id = self.new_id();
+        let cause = self.cause("system:webhook");
+        let mut batch = Batch::new(now);
+        let scans = if delivery.triggers_scan {
+            self.schedule_tracker_scans(
+                &mut batch,
+                integration_id,
+                delivery.container_id.as_deref(),
+                row_id,
+                &cause,
+            )?
+        } else {
+            0
+        };
+        batch.webhook_deliveries.push(WebhookDeliveryRow {
+            id: row_id,
+            integration_id: integration_id.to_string(),
+            delivery_id: delivery.delivery_id.clone(),
+            event: delivery.event.clone(),
+            action: delivery.action.clone(),
+            repo_id: None,
+            refreshed: scans,
+            received_at: now,
+        });
+        self.commit(&batch)?;
+        let outcome = if scans > 0 {
+            WebhookOutcome::Refreshed
+        } else {
+            WebhookOutcome::Ignored
+        };
+        self.counters
+            .webhook(integration_id, &delivery.event, outcome.as_str());
+        Ok(accepted(outcome, scans))
     }
 
     pub fn webhook_rejected(&self, integration_id: &str) {

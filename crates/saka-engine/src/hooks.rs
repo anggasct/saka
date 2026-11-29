@@ -302,6 +302,22 @@ impl Engine {
         }
     }
 
+    pub(crate) fn checked_tracker(
+        &self,
+        config: &crate::project_config::ProjectConfig,
+    ) -> std::result::Result<(), Vec<crate::project_config::Issue>> {
+        let Some(entry) = config.workflow.tracker.as_ref() else {
+            return Ok(());
+        };
+        let caps = self.ports.tracker.capabilities(&entry.integration_id);
+        let issues = crate::project_config::validate_tracker_capabilities(entry, caps);
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(issues)
+        }
+    }
+
     pub fn project_hooks(&self, project: ProjectId) -> Result<Vec<Hook>> {
         let project =
             self.store

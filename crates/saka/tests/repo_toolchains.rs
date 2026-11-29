@@ -254,6 +254,7 @@ impl World {
                     provider: "github".into(),
                     web_url: "https://github.com".into(),
                 }],
+                trackers: Vec::new(),
                 env: sim.env,
                 git_identity: saka_core::authorship::GitIdentity {
                     name: "Saka Agent".into(),
