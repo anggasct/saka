@@ -528,6 +528,7 @@ impl Engine {
             .store
             .read(|c| rows::load_issue_intake(c, id))?
             .ok_or(Rejection::NotFound)?;
+        self.require_active_project(intake.project_id)?;
         self.check_dismiss(&intake)?;
         self.retire_issue_intake(id, Input::Dismiss { reason }, DISMISS_SPEC, cause)
             .await?;
@@ -554,6 +555,7 @@ impl Engine {
             .store
             .read(|c| rows::load_issue_intake(c, id))?
             .ok_or(Rejection::NotFound)?;
+        self.require_active_project(before.project_id)?;
         if let Some(draft_id) = before.draft_id.filter(|_| {
             before.state == saka_core::vocab::IssueIntakeState::Failed
                 && before.retries < saka_core::issue_intake::MANUAL_RETRY_LIMIT
@@ -716,6 +718,9 @@ impl Engine {
             .store
             .read(|c| read::load_project(c, intake.project_id))?
             .ok_or(Rejection::NotFound)?;
+        if project.is_removed() {
+            return Ok(Effect::Skipped);
+        }
         let entry = project
             .workflow
             .issue

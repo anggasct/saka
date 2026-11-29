@@ -133,6 +133,10 @@ describe("Remove project", () => {
     expect(
       screen.getByText("Reason: client handoff complete"),
     ).toBeInTheDocument();
+    const removedAt = screen.getByText(/Removed at/);
+    expect(removedAt.tagName).toBe("TIME");
+    expect(removedAt).toHaveAttribute("dateTime", "2026-11-29T10:00:00.000Z");
+    expect(removedAt.textContent).not.toContain("2026-11-29T10:00:00.000Z");
     expect(
       screen.queryByRole("button", { name: "Remove project" }),
     ).not.toBeInTheDocument();

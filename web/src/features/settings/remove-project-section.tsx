@@ -5,6 +5,7 @@ import { useId, useState } from "react";
 import { ApiError } from "@/api/client";
 import { QUERY_ROOTS } from "@/api/events";
 import { useKeyedRun } from "@/api/use-keyed-run";
+import { useFormat } from "@/features/delivery/format";
 import { label } from "@/features/delivery/text";
 import { useT } from "@/i18n/use-t";
 import { Badge } from "@/ui/badge";
@@ -182,6 +183,7 @@ function RemoveProjectForm({
 
 export function RemovedProjectBanner({ project }: { project: Project }) {
   const t = useT();
+  const format = useFormat();
   return (
     <Card role="status" className="space-y-2 border-border p-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -198,7 +200,11 @@ export function RemovedProjectBanner({ project }: { project: Project }) {
       )}
       {project.removed_at != null && (
         <p className="text-xs text-muted-foreground">
-          {t("settings.removed.removedAt", { at: project.removed_at })}
+          <time dateTime={project.removed_at}>
+            {t("settings.removed.removedAt", {
+              at: format.absolute(project.removed_at),
+            })}
+          </time>
         </p>
       )}
       <Link

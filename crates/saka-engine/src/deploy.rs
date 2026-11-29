@@ -781,6 +781,7 @@ impl Engine {
             .store
             .read(|c| deployment::load(c, id))?
             .ok_or(EngineError::Rejected(Rejection::NotFound))?;
+        let project = self.require_active_project(current.project_id)?;
         let events = deploy::decide(
             &current,
             Input::Cancel {
@@ -813,7 +814,6 @@ impl Engine {
             }
         }
         batch.deployments.push(cancelled.clone());
-        let project = self.load_project_row(current.project_id)?;
         let infos = self.repo_infos(&project)?;
         let row = DeploymentRow {
             repo: infos
@@ -878,7 +878,7 @@ impl Engine {
             }
             .into());
         }
-        let project = self.load_project_row(deployment.project_id)?;
+        let project = self.require_active_project(deployment.project_id)?;
         let tasks: Vec<String> = detail.tasks.iter().map(|t| t.task_key.clone()).collect();
         let failures: Vec<FixFailure> = detail
             .checks
