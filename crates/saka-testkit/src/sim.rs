@@ -421,7 +421,7 @@ impl Sim {
             entropy: Arc::new(FakeEntropy::default()),
             env: self.world.clone(),
             scm: self.world.clone(),
-            intake: self.world.clone(),
+            tracker: self.world.clone(),
             agents: self.world.clone(),
             docs: self.world.clone(),
             toolchains: self.world.clone(),

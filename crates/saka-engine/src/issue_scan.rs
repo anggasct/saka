@@ -7,9 +7,12 @@ use saka_core::job::{Job, JobKind};
 use saka_core::time::Timestamp;
 use saka_core::vocab::{IssueCause, IssueIntakeState, IssueTrigger, SpecState, WorkItemState};
 use saka_core::workflow::{IssueCandidate, IssueEntry};
-use saka_ports::{IssueRef, IssueSignal, IssueSignalKind, IssueState, IssueSummary, RepoRef};
+use saka_ports::{
+    ERR_TRACKER_ITEM_NOT_FOUND, RepoRef, TrackerItemRef, TrackerItemSummary, TrackerListQuery,
+    TrackerSignal, TrackerSignalKind,
+};
 use saka_store::issue_intake as rows;
-use saka_store::{Batch, ChangeCursorRow, IssueScanCursorRow, TaskSet, read};
+use saka_store::{Batch, TaskSet, TrackerScanCursorRow, TrackerSignalCursorRow, read};
 use serde_json::json;
 
 use crate::issue_intake::Incoming;
@@ -42,7 +45,7 @@ pub(crate) fn issue_scan_job(
     )
 }
 
-fn is_new(signal: &IssueSignal, cursor: Option<&ChangeCursorRow>) -> bool {
+fn is_new(signal: &TrackerSignal, cursor: Option<&TrackerSignalCursorRow>) -> bool {
     match cursor {
         None => true,
         Some(c) => {
@@ -55,7 +58,8 @@ fn is_new(signal: &IssueSignal, cursor: Option<&ChangeCursorRow>) -> bool {
 struct Sighting<'a> {
     entry: &'a IssueEntry,
     repo: &'a RepoRef,
-    summary: &'a IssueSummary,
+    number: u64,
+    summary: &'a TrackerItemSummary,
     since: Timestamp,
     first_sight: bool,
 }
@@ -122,12 +126,13 @@ impl Engine {
     async fn trigger_of(
         &self,
         sighting: &Sighting<'_>,
-        fresh: &[&IssueSignal],
+        fresh: &[&TrackerSignal],
         writers: &mut BTreeMap<String, bool>,
     ) -> Result<Trigger> {
         let Sighting {
             entry,
             repo,
+            number,
             summary,
             since,
             first_sight,
@@ -135,10 +140,10 @@ impl Engine {
         let mut denied = false;
         for signal in fresh {
             let cause = match &signal.kind {
-                IssueSignalKind::Labeled { name } if entry.is_trigger_label(name) => {
+                TrackerSignalKind::Labeled { name } if entry.is_trigger_label(name) => {
                     IssueCause::Label
                 }
-                IssueSignalKind::Comment { body } if external::asks_intake(body) => {
+                TrackerSignalKind::Comment { body } if external::asks_intake(body) => {
                     IssueCause::Comment
                 }
                 _ => continue,
@@ -150,7 +155,7 @@ impl Engine {
                 });
             }
             denied = true;
-            self.log_denied(repo, summary.number, &signal.actor);
+            self.log_denied(repo, number, &signal.actor);
         }
         if entry.trigger == IssueTrigger::Auto && first_sight && summary.created_at >= since {
             if self.is_writer(repo, &summary.author, writers).await? {
@@ -160,7 +165,7 @@ impl Engine {
                 });
             }
             denied = true;
-            self.log_denied(repo, summary.number, &summary.author);
+            self.log_denied(repo, number, &summary.author);
         }
         Ok(if denied {
             Trigger::Denied
@@ -183,7 +188,11 @@ impl Engine {
         if let Some(known) = writers.get(login) {
             return Ok(*known);
         }
-        let writes = self.ports.intake.can_write(repo, login).await?;
+        let writes = self
+            .ports
+            .tracker
+            .can_write(&repo.integration_id, &repo.full_name, login)
+            .await?;
         writers.insert(login.to_string(), writes);
         Ok(writes)
     }
@@ -204,65 +213,76 @@ impl Engine {
         let repo = self.repo_ref_stored(repo_id)?;
         let (cursor, signal_cursors, live, open_count) = self.store.read(|c| {
             Ok((
-                rows::issue_scan_cursor(c, project_id, repo_id)?,
-                rows::issue_cursors(c, repo_id)?,
+                rows::tracker_scan_cursor(c, project_id, &repo.integration_id, &repo.full_name)?,
+                rows::tracker_signal_cursors(c, &repo.integration_id, &repo.full_name)?,
                 rows::live_intakes_of_repo(c, project_id, repo_id)?,
                 rows::open_issue_intakes(c, project_id)?,
             ))
         })?;
         let floor = cursor.unwrap_or_else(|| started.plus_ms(-OVERLAP_MS));
         let since = floor.plus_ms(-OVERLAP_MS);
+        let query = TrackerListQuery {
+            updated_since: since,
+            labels: entry.labels.clone(),
+            state_names: Vec::new(),
+            cursor: None,
+        };
         let listing = self
             .ports
-            .intake
-            .list_issues(&repo, since, &entry.labels)
+            .tracker
+            .list_items(&repo.integration_id, &repo.full_name, &query)
             .await?;
         let cause = self.cause(SCAN_ACTOR);
         let mut report = IssueScanReport {
-            listed: listing.issues.len(),
+            listed: listing.items.len(),
             ..IssueScanReport::default()
         };
         let mut batch = Batch::new(started);
         let mut writers: BTreeMap<String, bool> = BTreeMap::new();
         let mut open = open_count;
         let mut to_close: Vec<IssueIntakeId> = Vec::new();
-        for summary in &listing.issues {
-            if let Some(intake) = live.iter().find(|i| i.number == summary.number) {
-                if summary.state == IssueState::Closed && is_before_approval(intake) {
+        for summary in &listing.items {
+            let Ok(number) = summary.external_id.parse::<u64>() else {
+                continue;
+            };
+            if let Some(intake) = live.iter().find(|i| i.number == number) {
+                if summary.state_closed && is_before_approval(intake) {
                     to_close.push(intake.id);
                 }
                 continue;
             }
             let candidate = IssueCandidate {
                 labels: &summary.labels,
-                open: summary.state == IssueState::Open,
+                open: !summary.state_closed,
                 confidential: summary.confidential,
             };
             if let Err(skip) = entry.screen(&candidate) {
-                tracing::debug!(repo = %repo.full_name, number = summary.number, reason = skip.as_str(), "intake.issue.skipped");
+                tracing::debug!(repo = %repo.full_name, number, reason = skip.as_str(), "intake.issue.skipped");
                 continue;
             }
-            let known = signal_cursors.iter().find(|c| c.number == summary.number);
+            let known = signal_cursors
+                .iter()
+                .find(|c| c.external_id == summary.external_id);
             if known.is_some_and(|c| c.updated_at >= summary.updated_at) {
                 continue;
             }
+            let item_ref = TrackerItemRef {
+                integration_id: repo.integration_id.clone(),
+                container_id: repo.full_name.clone(),
+                external_id: summary.external_id.clone(),
+            };
             let signals = self
                 .ports
-                .intake
-                .issue_signals(
-                    &IssueRef {
-                        repo: repo.clone(),
-                        number: summary.number,
-                    },
-                    known.map_or(since, |c| c.through),
-                )
+                .tracker
+                .item_signals(&item_ref, known.map_or(since, |c| c.through))
                 .await?;
-            let fresh: Vec<&IssueSignal> = signals.iter().filter(|s| is_new(s, known)).collect();
+            let fresh: Vec<&TrackerSignal> = signals.iter().filter(|s| is_new(s, known)).collect();
             let trigger = self
                 .trigger_of(
                     &Sighting {
                         entry: &entry,
                         repo: &repo,
+                        number,
                         summary,
                         since,
                         first_sight: known.is_none(),
@@ -271,9 +291,14 @@ impl Engine {
                     &mut writers,
                 )
                 .await?;
-            batch
-                .issue_cursors
-                .push(next_cursor(repo_id, summary, &fresh, known, since));
+            batch.tracker_signal_cursors.push(next_cursor(
+                &repo.integration_id,
+                &repo.full_name,
+                summary,
+                &fresh,
+                known,
+                since,
+            ));
             match trigger {
                 Trigger::Denied => report.denied += 1,
                 Trigger::Nothing => {}
@@ -283,11 +308,11 @@ impl Engine {
                             &mut batch,
                             &project,
                             repo_id,
-                            summary.number,
+                            number,
                             entry.max_open,
                             &cause,
                         );
-                        tracing::info!(repo = %repo.full_name, number = summary.number, "intake.issue.limit_reached");
+                        tracing::info!(repo = %repo.full_name, number, "intake.issue.limit_reached");
                         continue;
                     }
                     self.accept_issue(
@@ -296,6 +321,7 @@ impl Engine {
                         &project,
                         Incoming {
                             repo_id,
+                            number,
                             summary,
                             cause: why,
                             actor,
@@ -308,12 +334,13 @@ impl Engine {
             }
         }
         to_close.extend(
-            self.unlisted_closed(&repo, &live, &listing.issues, started)
+            self.unlisted_closed(&repo, &live, &listing.items, started)
                 .await?,
         );
-        batch.issue_scan_cursors.push(IssueScanCursorRow {
+        batch.tracker_scan_cursors.push(TrackerScanCursorRow {
             project_id,
-            repo_id,
+            integration_id: repo.integration_id.clone(),
+            container_id: repo.full_name.clone(),
             through: listing.resume_from.unwrap_or(started),
         });
         self.commit(&batch)?;
@@ -335,12 +362,15 @@ impl Engine {
         &self,
         repo: &RepoRef,
         live: &[IssueIntake],
-        listed: &[IssueSummary],
+        listed: &[TrackerItemSummary],
         now: Timestamp,
     ) -> Result<Vec<IssueIntakeId>> {
         let pending: Vec<&IssueIntake> = live
             .iter()
-            .filter(|i| is_before_approval(i) && !listed.iter().any(|s| s.number == i.number))
+            .filter(|i| {
+                let external_id = i.number.to_string();
+                is_before_approval(i) && !listed.iter().any(|s| s.external_id == external_id)
+            })
             .collect();
         if pending.is_empty() {
             return Ok(Vec::new());
@@ -350,14 +380,17 @@ impl Engine {
         let mut closed = Vec::new();
         for offset in 0..RECHECK_PER_SCAN.min(pending.len()) {
             let intake = pending[(bucket + offset) % pending.len()];
-            let issue = IssueRef {
-                repo: repo.clone(),
-                number: intake.number,
+            let item = TrackerItemRef {
+                integration_id: repo.integration_id.clone(),
+                container_id: repo.full_name.clone(),
+                external_id: intake.number.to_string(),
             };
-            match self.ports.intake.issue(&issue).await {
-                Ok(found) if found.summary.state == IssueState::Closed => closed.push(intake.id),
+            match self.ports.tracker.get_item(&item).await {
+                Ok(found) if found.summary.state_closed => closed.push(intake.id),
                 Ok(_) => {}
-                Err(e) if e.code == "issue_not_found" => closed.push(intake.id),
+                Err(e) if e.code == ERR_TRACKER_ITEM_NOT_FOUND || e.code == "issue_not_found" => {
+                    closed.push(intake.id);
+                }
                 Err(e) if e.retryable => return Err(e.into()),
                 Err(_) => {}
             }
@@ -508,12 +541,13 @@ fn is_before_approval(intake: &IssueIntake) -> bool {
 }
 
 fn next_cursor(
-    repo_id: RepoId,
-    summary: &IssueSummary,
-    fresh: &[&IssueSignal],
-    known: Option<&ChangeCursorRow>,
+    integration_id: &str,
+    container_id: &str,
+    summary: &TrackerItemSummary,
+    fresh: &[&TrackerSignal],
+    known: Option<&TrackerSignalCursorRow>,
     since: Timestamp,
-) -> ChangeCursorRow {
+) -> TrackerSignalCursorRow {
     let through = fresh
         .iter()
         .map(|s| s.at)
@@ -530,9 +564,10 @@ fn next_cursor(
     if let Some(c) = known.filter(|c| c.through == through) {
         seen_ids.extend(c.seen_ids.iter().cloned());
     }
-    ChangeCursorRow {
-        repo_id,
-        number: summary.number,
+    TrackerSignalCursorRow {
+        integration_id: integration_id.to_string(),
+        container_id: container_id.to_string(),
+        external_id: summary.external_id.clone(),
         updated_at: summary.updated_at,
         through,
         seen_ids: seen_ids.into_iter().collect(),

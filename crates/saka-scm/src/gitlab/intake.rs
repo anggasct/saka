@@ -166,12 +166,12 @@ impl GitLab {
         Ok(signals)
     }
 
-    pub(super) async fn writer(&self, repo: &RepoRef, login: &str) -> PortResult<bool> {
+    pub(super) async fn writer(&self, full_name: &str, login: &str) -> PortResult<bool> {
         let mut users = self.client.url(&["users"])?;
         users.query_pairs_mut().append_pair("username", login);
         let reply = self
             .client
-            .call(&repo.full_name, Method::GET, users, None)
+            .call(full_name, Method::GET, users, None)
             .await?;
         if !reply.status.is_success() {
             return Err(self.client.unexpected("can_write", &reply));
@@ -186,7 +186,7 @@ impl GitLab {
         };
         let id = id.to_string();
         let member = self
-            .project_call(&repo.full_name, Method::GET, &["members", "all", &id], None)
+            .project_call(full_name, Method::GET, &["members", "all", &id], None)
             .await?;
         match member.status {
             StatusCode::NOT_FOUND => Ok(false),

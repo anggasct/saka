@@ -77,17 +77,19 @@ fn checksum(sql: &str) -> String {
 fn intake(
     conn: &Connection,
     id: &str,
-    number: i64,
+    external_id: &str,
     state: &str,
     failure: Option<&str>,
     retries: i64,
 ) -> bool {
+    let display_key = format!("#{external_id}");
     conn.execute(
-        "INSERT INTO issue_intake (id, project_id, repo_id, number, url, title, author, state, lane, kind, cause,
-           actor, failure, retries, created_at, updated_at)
-         VALUES (?1, 'p1', 'r1', ?2, 'https://github.com/acme/app/issues/1', 'Crash', 'alice', ?3, 'bugfix',
-           'bugfix', 'label', 'maintainer', ?4, ?5, 1, 1)",
-        params![id, number, state, failure, retries],
+        "INSERT INTO tracker_intake (id, project_id, integration_id, provider, container_id, external_id,
+           display_key, repo_id, url, title, author, state, lane, kind, cause, actor, failure, retries,
+           created_at, updated_at)
+         VALUES (?1, 'p1', 'github', 'github', 'acme/app', ?2, ?3, 'r1', 'https://github.com/acme/app/issues/1',
+           'Crash', 'alice', ?4, 'bugfix', 'bugfix', 'label', 'maintainer', ?5, ?6, 1, 1)",
+        params![id, external_id, display_key, state, failure, retries],
     )
     .is_ok()
 }
@@ -126,7 +128,7 @@ fn the_migration_adds_issue_intake_and_keeps_old_rows() {
     let store = Store::open(&path, &dir.path().join("backups"), Timestamp(10)).unwrap();
     assert_eq!(
         store.migration().applied,
-        vec![41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53]
+        (41..=saka_store::latest_migration()).collect::<Vec<_>>()
     );
     drop(store);
 
@@ -186,48 +188,56 @@ fn issue_intakes_are_unique_while_live_and_a_failure_is_present_exactly_when_fai
     conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
     conn.execute_batch(ROWS_AFTER).unwrap();
 
-    assert!(intake(&conn, "a", 7, "accepted", None, 0));
+    assert!(intake(&conn, "a", "7", "accepted", None, 0));
     assert!(
-        !intake(&conn, "b", 7, "awaiting_approval", None, 0),
-        "one live intake per issue"
+        !intake(&conn, "b", "7", "awaiting_approval", None, 0),
+        "one live intake per item"
     );
-    assert!(intake(&conn, "c", 8, "dismissed", None, 0));
+    assert!(intake(&conn, "c", "8", "dismissed", None, 0));
     assert!(
-        intake(&conn, "d", 8, "accepted", None, 0),
+        intake(&conn, "d", "8", "accepted", None, 0),
         "a dismissed intake does not block a new one"
     );
     assert!(
-        !intake(&conn, "e", 9, "failed", None, 0),
+        !intake(&conn, "e", "9", "failed", None, 0),
         "failed needs its failure"
     );
     assert!(
-        !intake(&conn, "f", 9, "accepted", Some("{}"), 0),
+        !intake(&conn, "f", "9", "accepted", Some("{}"), 0),
         "only failed has one"
     );
-    assert!(intake(&conn, "g", 9, "failed", Some("{\"code\":\"x\"}"), 3));
+    assert!(intake(
+        &conn,
+        "g",
+        "9",
+        "failed",
+        Some("{\"code\":\"x\"}"),
+        3
+    ));
     assert!(
-        !intake(&conn, "h", 10, "accepted", None, 4),
+        !intake(&conn, "h", "10", "accepted", None, 4),
         "at most three retries"
     );
     assert!(
-        !intake(&conn, "i", 11, "paused", None, 0),
+        !intake(&conn, "i", "11", "paused", None, 0),
         "states are a closed set"
     );
     assert!(
-        !intake(&conn, "j", 0, "accepted", None, 0),
-        "issue numbers start at one"
+        !intake(&conn, "j", "", "accepted", None, 0),
+        "external ids are non-empty"
     );
     assert!(
         conn.execute(
-            "INSERT INTO issue_signal_cursor (repo_id, number, updated_at, through, seen_ids)
-             VALUES ('r1', 7, 1, 1, '[]')",
+            "INSERT INTO tracker_signal_cursor (integration_id, container_id, external_id, updated_at, through, seen_ids)
+             VALUES ('github', 'acme/app', '7', 1, 1, '[]')",
             [],
         )
         .is_ok()
     );
     assert!(
         conn.execute(
-            "INSERT INTO issue_scan_cursor (project_id, repo_id, through) VALUES ('p1', 'r1', 1)",
+            "INSERT INTO tracker_scan_cursor (project_id, integration_id, container_id, through)
+             VALUES ('p1', 'github', 'acme/app', 1)",
             [],
         )
         .is_ok()

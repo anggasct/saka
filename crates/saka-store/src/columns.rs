@@ -22,12 +22,22 @@ macro_rules! spec_draft_attempt_columns {
     };
 }
 
-macro_rules! issue_intake_columns {
+macro_rules! tracker_intake_columns {
     () => {
-        issue_intake_columns!("")
+        tracker_intake_columns!("")
     };
     ($prefix:literal) => {
-        qualified!($prefix: "id", "project_id", "repo_id", "number", "url", "title", "author", "state", "lane", "kind", "cause", "actor", "spec_id", "draft_id", "failure", "retries", "created_at", "updated_at")
+        qualified!($prefix: "id", "project_id", "integration_id", "provider", "container_id", "external_id", "display_key", "repo_id", "url", "title", "author", "state", "lane", "kind", "cause", "actor", "spec_id", "draft_id", "synced_state", "failure", "retries", "created_at", "updated_at")
+    };
+}
+
+#[cfg(test)]
+macro_rules! tracker_decision_mirror_columns {
+    () => {
+        tracker_decision_mirror_columns!("")
+    };
+    ($prefix:literal) => {
+        qualified!($prefix: "decision_id", "intake_id", "token", "posted_comment_id", "reply_signal_id", "reply_actor", "posted_at", "answered_at")
     };
 }
 
@@ -349,6 +359,11 @@ mod tests {
         for (table, listed) in [
             ("spec_draft", spec_draft_columns!()),
             ("spec_draft_attempt", spec_draft_attempt_columns!()),
+            ("tracker_intake", tracker_intake_columns!()),
+            (
+                "tracker_decision_mirror",
+                tracker_decision_mirror_columns!(),
+            ),
             ("hook_run", hook_run_columns!()),
             ("deployment", deployment_columns!()),
             ("deployment_check", deployment_check_columns!()),

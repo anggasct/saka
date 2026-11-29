@@ -1,9 +1,10 @@
 use async_trait::async_trait;
 use saka_core::time::Timestamp;
 use saka_ports::{
-    Clock, IntakeCapabilities, IntakeSource, Issue, IssueCloseOutcome, IssueListing, IssueRef,
-    IssueSignal, IssueSignalKind, IssueState, IssueSummary, MAX_ISSUES, MAX_SIGNALS, PortError,
-    PortResult, RepoRef, check_comment_body, clip_issue_body,
+    Clock, MAX_SIGNALS, MAX_TRACKER_ITEMS, PortError, PortResult, PostedTrackerComment, Scm,
+    TrackerCapabilities, TrackerCloseOutcome, TrackerItem, TrackerItemListing, TrackerItemRef,
+    TrackerItemSummary, TrackerListQuery, TrackerSignal, TrackerSignalKind, TrackerWebhookDelivery,
+    WebhookTarget, WorkTracker, check_comment_body, clip_tracker_body,
 };
 use serde_json::json;
 
@@ -53,7 +54,7 @@ pub(super) struct StoredIssue {
     repo: String,
     number: u64,
     spec: IssueSpec,
-    state: IssueState,
+    closed: bool,
     created_at: Timestamp,
     updated_at: Timestamp,
     change_request: bool,
@@ -62,7 +63,7 @@ pub(super) struct StoredIssue {
 #[derive(Debug, Clone)]
 pub(super) struct Issues {
     all: Vec<StoredIssue>,
-    signals: Vec<(String, u64, IssueSignal)>,
+    signals: Vec<(String, u64, TrackerSignal)>,
     next_signal: u64,
     comments: Vec<PostedComment>,
     closes: Vec<(String, u64)>,
@@ -70,7 +71,7 @@ pub(super) struct Issues {
     limited_until: Option<Timestamp>,
     comments_refused: bool,
     closes_refused: bool,
-    confidential_issues: bool,
+    confidential_items: bool,
     listings: u32,
 }
 
@@ -86,7 +87,7 @@ impl Default for Issues {
             limited_until: None,
             comments_refused: false,
             closes_refused: false,
-            confidential_issues: true,
+            confidential_items: true,
             listings: 0,
         }
     }
@@ -105,19 +106,21 @@ impl Issues {
         number: u64,
         at: Timestamp,
         actor: &str,
-        kind: IssueSignalKind,
+        kind: TrackerSignalKind,
     ) {
         self.next_signal += 1;
         let prefix = match kind {
-            IssueSignalKind::Comment { .. } => "comment",
-            IssueSignalKind::Labeled { .. } => "label",
-            IssueSignalKind::Closed | IssueSignalKind::Reopened => "state",
+            TrackerSignalKind::Comment { .. } => "comment",
+            TrackerSignalKind::Labeled { .. } => "label",
+            TrackerSignalKind::StateChanged { .. }
+            | TrackerSignalKind::Closed
+            | TrackerSignalKind::Reopened => "state",
         };
         let id = format!("{prefix}:{}", self.next_signal);
         self.signals.push((
             repo.to_string(),
             number,
-            IssueSignal {
+            TrackerSignal {
                 id,
                 at,
                 actor: actor.to_string(),
@@ -131,12 +134,7 @@ impl Issues {
 
     fn gate(&self, now: Timestamp) -> PortResult<()> {
         if let Some(until) = self.limited_until.filter(|until| now < *until) {
-            let mut limited = PortError::retryable(
-                "scm_unavailable",
-                json!({ "status": 429, "detail": "rate_limited" }),
-            );
-            limited.retry_at = Some(until);
-            return Err(limited);
+            return Err(PortError::tracker_rate_limited(until));
         }
         if self.reads_fail {
             return Err(PortError::retryable("scm_unavailable", json!({})));
@@ -146,19 +144,33 @@ impl Issues {
 }
 
 impl StoredIssue {
-    fn summary(&self) -> IssueSummary {
-        IssueSummary {
-            number: self.number,
+    fn summary(&self) -> TrackerItemSummary {
+        TrackerItemSummary {
+            external_id: self.number.to_string(),
+            display_key: format!("#{}", self.number),
             title: self.spec.title.clone(),
             url: format!("https://scm.test/{}/issues/{}", self.repo, self.number),
             author: self.spec.author.clone(),
-            state: self.state,
+            state_name: if self.closed {
+                "closed".to_string()
+            } else {
+                "open".to_string()
+            },
+            state_closed: self.closed,
             labels: self.spec.labels.clone(),
             confidential: self.spec.confidential,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
     }
+}
+
+fn parse_number(external_id: &str) -> PortResult<u64> {
+    external_id
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n >= 1)
+        .ok_or_else(|| PortError::tracker_item_invalid(external_id))
 }
 
 impl FakeWorld {
@@ -170,7 +182,7 @@ impl FakeWorld {
             repo: repo.to_string(),
             number,
             spec,
-            state: IssueState::Open,
+            closed: false,
             created_at: now,
             updated_at: now,
             change_request: false,
@@ -180,7 +192,7 @@ impl FakeWorld {
 
     pub fn comment_on_issue(&self, repo: &str, number: u64, author: &str, body: &str) {
         let now = self.clock.now();
-        let kind = IssueSignalKind::Comment {
+        let kind = TrackerSignalKind::Comment {
             body: body.to_string(),
         };
         self.state().issues.signal(repo, number, now, author, kind);
@@ -194,7 +206,7 @@ impl FakeWorld {
         {
             issue.spec.labels.push(label.to_string());
         }
-        let kind = IssueSignalKind::Labeled {
+        let kind = TrackerSignalKind::Labeled {
             name: label.to_string(),
         };
         s.issues.signal(repo, number, now, actor, kind);
@@ -204,20 +216,20 @@ impl FakeWorld {
         let now = self.clock.now();
         let mut s = self.state();
         if let Some(issue) = s.issues.issue_mut(repo, number) {
-            issue.state = IssueState::Closed;
+            issue.closed = true;
         }
         s.issues
-            .signal(repo, number, now, actor, IssueSignalKind::Closed);
+            .signal(repo, number, now, actor, TrackerSignalKind::Closed);
     }
 
     pub fn reopen_issue(&self, repo: &str, number: u64, actor: &str) {
         let now = self.clock.now();
         let mut s = self.state();
         if let Some(issue) = s.issues.issue_mut(repo, number) {
-            issue.state = IssueState::Open;
+            issue.closed = false;
         }
         s.issues
-            .signal(repo, number, now, actor, IssueSignalKind::Reopened);
+            .signal(repo, number, now, actor, TrackerSignalKind::Reopened);
     }
 
     pub fn mark_issue_as_change_request(&self, repo: &str, number: u64) {
@@ -245,7 +257,7 @@ impl FakeWorld {
         self.state()
             .issues
             .issue_mut(repo, number)
-            .is_some_and(|i| i.state == IssueState::Closed)
+            .is_some_and(|i| i.closed)
     }
 
     pub fn refuse_issue_closes(&self, refuse: bool) {
@@ -269,52 +281,63 @@ impl FakeWorld {
     }
 
     pub fn set_confidential_issues(&self, supported: bool) {
-        self.state().issues.confidential_issues = supported;
+        self.state().issues.confidential_items = supported;
     }
 }
 
 #[async_trait]
-impl IntakeSource for FakeWorld {
-    fn capabilities(&self, _integration_id: &str) -> Option<IntakeCapabilities> {
-        Some(IntakeCapabilities {
-            confidential_issues: self.state().issues.confidential_issues,
+impl WorkTracker for FakeWorld {
+    fn capabilities(&self, _integration_id: &str) -> Option<TrackerCapabilities> {
+        Some(TrackerCapabilities {
+            state_trigger: false,
+            state_sync: false,
+            external_links: false,
+            decision_replies: true,
+            webhooks: true,
+            confidential_items: self.state().issues.confidential_items,
         })
     }
 
-    async fn list_issues(
+    async fn list_items(
         &self,
-        repo: &RepoRef,
-        updated_since: Timestamp,
-        labels: &[String],
-    ) -> PortResult<IssueListing> {
+        _integration_id: &str,
+        container_id: &str,
+        query: &TrackerListQuery,
+    ) -> PortResult<TrackerItemListing> {
+        if !query.state_names.is_empty() {
+            return Err(PortError::tracker_unsupported("state_trigger"));
+        }
         let now = self.clock.now();
         let mut s = self.state();
         s.call("list_issues");
         s.issues.listings += 1;
         s.issues.gate(now)?;
-        let mut found: Vec<IssueSummary> = s
+        let mut found: Vec<TrackerItemSummary> = s
             .issues
             .all
             .iter()
-            .filter(|i| i.repo == repo.full_name && i.updated_at >= updated_since)
-            .filter(|i| labels.iter().all(|l| i.spec.labels.contains(l)))
+            .filter(|i| i.repo == container_id && i.updated_at >= query.updated_since)
+            .filter(|i| query.labels.iter().all(|l| i.spec.labels.contains(l)))
             .map(StoredIssue::summary)
             .collect();
         found.sort_by(|a, b| {
-            a.updated_at
-                .cmp(&b.updated_at)
-                .then(a.number.cmp(&b.number))
+            let a_num = a.external_id.parse::<u64>().unwrap_or(0);
+            let b_num = b.external_id.parse::<u64>().unwrap_or(0);
+            a.updated_at.cmp(&b.updated_at).then(a_num.cmp(&b_num))
         });
-        let more = found.len() > MAX_ISSUES;
-        found.truncate(MAX_ISSUES);
+        let more = found.len() > MAX_TRACKER_ITEMS;
+        found.truncate(MAX_TRACKER_ITEMS);
         let resume_from = found.last().map(|i| i.updated_at).filter(|_| more);
-        Ok(IssueListing {
-            issues: found,
+        let next_cursor = resume_from.map(|t| format!("since:{}", t.0));
+        Ok(TrackerItemListing {
+            items: found,
+            next_cursor,
             resume_from,
         })
     }
 
-    async fn issue(&self, issue: &IssueRef) -> PortResult<Issue> {
+    async fn get_item(&self, item: &TrackerItemRef) -> PortResult<TrackerItem> {
+        let number = parse_number(&item.external_id)?;
         let now = self.clock.now();
         let mut s = self.state();
         s.call("issue");
@@ -323,38 +346,35 @@ impl IntakeSource for FakeWorld {
             .issues
             .all
             .iter()
-            .find(|i| i.repo == issue.repo.full_name && i.number == issue.number)
-            .ok_or_else(|| {
-                PortError::permanent("issue_not_found", json!({ "number": issue.number }))
-            })?;
+            .find(|i| i.repo == item.container_id && i.number == number)
+            .ok_or_else(|| PortError::tracker_item_not_found(&item.external_id))?;
         if stored.change_request {
             return Err(PortError::permanent(
                 "issue_is_change_request",
-                json!({ "number": issue.number }),
+                json!({ "external_id": item.external_id, "number": number }),
             ));
         }
-        Ok(Issue {
+        Ok(TrackerItem {
             summary: stored.summary(),
-            body: clip_issue_body(&stored.spec.body),
+            body: clip_tracker_body(&stored.spec.body),
         })
     }
 
-    async fn issue_signals(
+    async fn item_signals(
         &self,
-        issue: &IssueRef,
+        item: &TrackerItemRef,
         since: Timestamp,
-    ) -> PortResult<Vec<IssueSignal>> {
+    ) -> PortResult<Vec<TrackerSignal>> {
+        let number = parse_number(&item.external_id)?;
         let now = self.clock.now();
         let mut s = self.state();
         s.call("issue_signals");
         s.issues.gate(now)?;
-        let mut found: Vec<IssueSignal> = s
+        let mut found: Vec<TrackerSignal> = s
             .issues
             .signals
             .iter()
-            .filter(|(r, n, sig)| {
-                *r == issue.repo.full_name && *n == issue.number && sig.at >= since
-            })
+            .filter(|(r, n, sig)| *r == item.container_id && *n == number && sig.at >= since)
             .map(|(_, _, sig)| sig.clone())
             .collect();
         found.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
@@ -363,19 +383,29 @@ impl IntakeSource for FakeWorld {
         Ok(found)
     }
 
-    async fn can_write(&self, _repo: &RepoRef, login: &str) -> PortResult<bool> {
-        self.writes(login)
+    async fn can_write(
+        &self,
+        _integration_id: &str,
+        _container_id: &str,
+        actor: &str,
+    ) -> PortResult<bool> {
+        self.writes(actor)
     }
 
-    async fn post_issue_comment(&self, issue: &IssueRef, body: &str) -> PortResult<()> {
+    async fn post_comment(
+        &self,
+        item: &TrackerItemRef,
+        body: &str,
+    ) -> PortResult<PostedTrackerComment> {
         check_comment_body(body)?;
+        let number = parse_number(&item.external_id)?;
         let mut s = self.state();
         s.call("post_issue_comment");
         let known = s
             .issues
             .all
             .iter()
-            .any(|i| i.repo == issue.repo.full_name && i.number == issue.number);
+            .any(|i| i.repo == item.container_id && i.number == number);
         if s.issues.comments_refused || !known {
             return Err(PortError::permanent(
                 "comment_refused",
@@ -383,34 +413,57 @@ impl IntakeSource for FakeWorld {
             ));
         }
         s.issues.comments.push(PostedComment {
-            repo: issue.repo.full_name.clone(),
-            number: issue.number,
+            repo: item.container_id.clone(),
+            number,
             body: body.to_string(),
         });
-        Ok(())
+        let id = format!("comment:{}", s.issues.comments.len());
+        Ok(PostedTrackerComment {
+            id: Some(id),
+            url: None,
+        })
     }
 
-    async fn close_issue(&self, issue: &IssueRef) -> PortResult<IssueCloseOutcome> {
+    async fn close_item(&self, item: &TrackerItemRef) -> PortResult<TrackerCloseOutcome> {
+        let number = parse_number(&item.external_id)?;
         let now = self.clock.now();
         let mut s = self.state();
         s.call("close_issue");
         if s.issues.closes_refused {
             return Err(PortError::permanent("forbidden", json!({ "status": 403 })));
         }
-        let repo = issue.repo.full_name.as_str();
-        let Some(stored) = s.issues.issue_mut(repo, issue.number) else {
-            return Err(PortError::permanent(
-                "issue_not_found",
-                json!({ "number": issue.number }),
-            ));
+        let repo = item.container_id.as_str();
+        let Some(stored) = s.issues.issue_mut(repo, number) else {
+            return Err(PortError::tracker_item_not_found(&item.external_id));
         };
-        if stored.state == IssueState::Closed {
-            return Ok(IssueCloseOutcome::AlreadyClosed);
+        if stored.closed {
+            return Ok(TrackerCloseOutcome::AlreadyClosed);
         }
-        stored.state = IssueState::Closed;
-        s.issues.closes.push((repo.to_string(), issue.number));
+        stored.closed = true;
+        s.issues.closes.push((repo.to_string(), number));
         s.issues
-            .signal(repo, issue.number, now, "saka", IssueSignalKind::Closed);
-        Ok(IssueCloseOutcome::Closed)
+            .signal(repo, number, now, "saka", TrackerSignalKind::Closed);
+        Ok(TrackerCloseOutcome::Closed)
+    }
+
+    fn webhook_configured(&self, integration_id: &str) -> PortResult<bool> {
+        Scm::webhook_configured(self, integration_id)
+    }
+
+    fn verify_webhook(
+        &self,
+        integration_id: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> PortResult<TrackerWebhookDelivery> {
+        let delivery = Scm::parse_webhook(self, integration_id, headers, body)?;
+        Ok(TrackerWebhookDelivery {
+            delivery_id: delivery.delivery_id,
+            event: delivery.event,
+            action: delivery.action,
+            container_id: delivery.repo_full_name,
+            external_id: None,
+            triggers_scan: delivery.targets.contains(&WebhookTarget::IssueIntake),
+        })
     }
 }

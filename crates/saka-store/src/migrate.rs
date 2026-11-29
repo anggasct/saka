@@ -100,6 +100,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     ),
     (52, include_str!("../migrations/0052_architect_chat.sql")),
     (53, include_str!("../migrations/0053_project_remove.sql")),
+    (54, include_str!("../migrations/0054_tracker_bridge.sql")),
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -1056,7 +1057,7 @@ mod tests {
             params![commit, sha],
         )
         .unwrap();
-        let post = migrate_with(&mut conn, MIGRATIONS, &backups, Timestamp(2)).unwrap();
+        let post = migrate_with(&mut conn, &MIGRATIONS[..53], &backups, Timestamp(2)).unwrap();
         assert_eq!(post.applied, vec![53]);
         let (name, removed_at, removed_reason, removed_by): (
             String,
@@ -1108,5 +1109,197 @@ mod tests {
             .optional()
             .unwrap();
         assert_eq!(broken, None);
+    }
+
+    #[test]
+    fn migration_0054_preserves_intake_history_and_enforces_tracker_invariants() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("backups");
+        let mut conn = Connection::open(dir.path().join("saka.db")).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let pre = migrate_with(&mut conn, &MIGRATIONS[..53], &backups, Timestamp(1)).unwrap();
+        assert_eq!(pre.applied.last(), Some(&53));
+        let commit = "a".repeat(40);
+        let sha = format!("sha256:{}", "b".repeat(64));
+        conn.execute_batch(
+            "INSERT INTO repo (id, integration_id, provider, full_name, url, default_branch, created_at, updated_at) VALUES
+               ('r1', 'gh-main', 'github', 'acme/shop', 'https://github.com/acme/shop', 'main', 1, 1),
+               ('r2', 'gh-eu', 'github', 'acme/web', 'https://github.com/acme/web', 'main', 1, 1);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project (id, name, workspace_repo_id, project_path, base_branch, config_commit,
+               config_sha256, config_error, workflow, hook_skip, verify, created_at, updated_at)
+             VALUES ('p1', 'shop', 'r1', 'docs', 'main', ?1, ?2, NULL,
+               '{\"preset\":\"full_loop\",\"spec\":true,\"change_request\":null,\"stages\":[]}',
+               '[]', '{}', 10, 20)",
+            params![commit, sha],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO spec (id, project_id, path, slug, title, state, origin, priority, latest_revision_id, created_at, updated_at, kind)
+               VALUES ('s1', 'p1', 'docs/specs/fix-7.md', 'fix-7', 'Crash on login', 'ready', 'intake', 0, 'rev1', 10, 10, 'bugfix');
+             INSERT INTO spec_draft (id, project_id, path, slug, idea, locale, mode, context_paths, state, queued_at, version, created_by, created_at, updated_at, target_kind, kind)
+               VALUES ('d1', 'p1', 'docs/specs/feat-9.md', 'feat-9', 'idea', 'en', 'draft', '[]', 'queued', 10, 1, 'system:issue_intake', 10, 10, 'new', 'feature');
+             INSERT INTO spec_draft_attempt (id, spec_draft_id, project_id, attempt, trigger, state, budget, budget_warnings, started_at)
+               VALUES ('da1', 'd1', 'p1', 1, 'auto', 'running', '{}', '[]', 10);
+             UPDATE spec_draft SET state = 'drafting', attempt = 1, current_attempt_id = 'da1' WHERE id = 'd1';
+             INSERT INTO environment (id, project_id, spec_draft_id, spec_draft_attempt_id, repo_id, root_path, worktree_path, branch, base_sha, state, created_at, updated_at)
+               VALUES ('env1', 'p1', 'd1', 'da1', 'r1', '/root', '/root/wt', 'saka/d1', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'ready', 10, 10);
+             INSERT INTO session (id, project_id, spec_draft_id, spec_draft_attempt_id, environment_id, cli, account, state, runner_unit, socket_path, log_path, created_at, updated_at)
+               VALUES ('ses1', 'p1', 'd1', 'da1', 'env1', 'claude', 'default', 'running', 'u1', '/s', '/l', 10, 10);
+             INSERT INTO decision_request (id, project_id, session_id, owner, state, question, context, options, asked_at, expires_at)
+               VALUES ('dec1', 'p1', 'ses1', '{\"kind\":\"spec_draft\",\"spec_draft_id\":\"d1\",\"attempt_id\":\"da1\"}',
+                 'asked', 'Which storage backend?', 'ctx', '[{\"label\":\"A\",\"detail\":\"d\"},{\"label\":\"B\",\"detail\":\"d\"}]', 10, 100);
+             INSERT INTO issue_intake (id, project_id, repo_id, number, url, title, author, state, lane, kind, cause,
+                 actor, spec_id, draft_id, failure, retries, created_at, updated_at) VALUES
+               ('in-spec', 'p1', 'r1', 7, 'https://github.com/acme/shop/issues/7', 'Crash on login', 'alice',
+                 'awaiting_approval', 'bugfix', 'bugfix', 'label', 'maintainer', 's1', NULL, NULL, 0, 100, 110),
+               ('in-draft', 'p1', 'r2', 9, 'https://gitlab.example/acme/web/-/issues/9', 'Add export', 'bob',
+                 'drafting', 'draft', 'feature', 'comment', 'carol', NULL, 'd1', NULL, 1, 200, 210),
+               ('in-failed', 'p1', 'r1', 11, 'https://github.com/acme/shop/issues/11', 'Broken flow', 'dave',
+                 'failed', 'draft', 'chore', 'operator', 'operator:local', NULL, 'd1', '{\"code\":\"draft_failed\",\"params\":{}}', 2, 300, 310),
+               ('in-done', 'p1', 'r1', 7, 'https://github.com/acme/shop/issues/7', 'Earlier run', 'alice',
+                 'done', 'bugfix', 'bugfix', 'author', 'alice', 's1', NULL, NULL, 0, 50, 90);
+             INSERT INTO issue_signal_cursor (repo_id, number, updated_at, through, seen_ids) VALUES
+               ('r1', 7, 110, 105, '[\"comment:1\",\"event:2\"]'),
+               ('r2', 9, 210, 205, '[\"label:3\"]');
+             INSERT INTO issue_scan_cursor (project_id, repo_id, through) VALUES
+               ('p1', 'r1', 500),
+               ('p1', 'r2', 600);",
+        )
+        .unwrap();
+
+        let post = migrate_with(&mut conn, &MIGRATIONS[..54], &backups, Timestamp(2)).unwrap();
+        assert_eq!(post.applied, vec![54]);
+        let broken: Option<String> = conn
+            .query_row("PRAGMA foreign_key_check", [], |r| r.get(0))
+            .optional()
+            .unwrap();
+        assert_eq!(broken, None);
+
+        for dropped in ["issue_intake", "issue_signal_cursor", "issue_scan_cursor"] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [dropped],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 0, "{dropped} must be dropped");
+        }
+
+        let migrated_intakes = ids(
+            &conn,
+            "SELECT id || '|' || integration_id || '|' || provider || '|' || container_id || '|' || external_id \
+             || '|' || display_key || '|' || ifnull(repo_id,'-') || '|' || state || '|' || ifnull(spec_id,'-') \
+             || '|' || ifnull(draft_id,'-') || '|' || ifnull(synced_state,'-') || '|' || ifnull(failure,'-') \
+             || '|' || retries || '|' || created_at || '|' || updated_at \
+             FROM tracker_intake ORDER BY id",
+        );
+        assert_eq!(
+            migrated_intakes,
+            vec![
+                "in-done|gh-main|github|acme/shop|7|#7|r1|done|s1|-|-|-|0|50|90",
+                "in-draft|gh-eu|github|acme/web|9|#9|r2|drafting|-|d1|-|-|1|200|210",
+                "in-failed|gh-main|github|acme/shop|11|#11|r1|failed|-|d1|-|{\"code\":\"draft_failed\",\"params\":{}}|2|300|310",
+                "in-spec|gh-main|github|acme/shop|7|#7|r1|awaiting_approval|s1|-|-|-|0|100|110",
+            ]
+        );
+
+        let signal_cursors = ids(
+            &conn,
+            "SELECT integration_id || '|' || container_id || '|' || external_id || '|' || updated_at || '|' || through || '|' || seen_ids \
+             FROM tracker_signal_cursor ORDER BY integration_id, external_id",
+        );
+        assert_eq!(
+            signal_cursors,
+            vec![
+                "gh-eu|acme/web|9|210|205|[\"label:3\"]",
+                "gh-main|acme/shop|7|110|105|[\"comment:1\",\"event:2\"]",
+            ]
+        );
+
+        let scan_cursors = ids(
+            &conn,
+            "SELECT project_id || '|' || integration_id || '|' || container_id || '|' || through \
+             FROM tracker_scan_cursor ORDER BY integration_id",
+        );
+        assert_eq!(
+            scan_cursors,
+            vec!["p1|gh-eu|acme/web|600", "p1|gh-main|acme/shop|500"]
+        );
+
+        assert_eq!(
+            ids(
+                &conn,
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'tracker_intake' AND sql IS NOT NULL ORDER BY name"
+            ),
+            vec![
+                "tracker_intake_draft",
+                "tracker_intake_one_live",
+                "tracker_intake_project_state",
+                "tracker_intake_repo",
+                "tracker_intake_spec",
+            ]
+        );
+        assert_eq!(
+            ids(
+                &conn,
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'tracker_decision_mirror' AND sql IS NOT NULL ORDER BY name"
+            ),
+            vec!["tracker_decision_mirror_open"]
+        );
+
+        conn.execute(
+            "INSERT INTO tracker_intake (id, project_id, integration_id, provider, container_id, external_id,
+               display_key, repo_id, url, title, author, state, lane, kind, cause, actor, synced_state, retries,
+               created_at, updated_at)
+             VALUES ('in-plane', 'p1', 'plane-main', 'plane', 'ws/proj-uuid', 'item-uuid-1', 'APP-12', NULL,
+               'https://plane.example/ws/projects/proj-uuid/issues/item-uuid-1', 'Plane item', 'user-uuid-1',
+               'awaiting_decision', 'draft', 'feature', 'state', 'user-uuid-1', 'Awaiting Decision', 0, 700, 700)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE tracker_intake SET state = 'in_review', synced_state = 'In Review' WHERE id = 'in-plane'",
+            [],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO tracker_decision_mirror (decision_id, intake_id, token, posted_comment_id, posted_at)
+             VALUES ('dec1', 'in-plane', 'D-7K3M9Q', 'comment-1', 710)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE tracker_decision_mirror SET answered_at = 720, reply_actor = 'operator:local' WHERE decision_id = 'dec1'",
+            [],
+        )
+        .unwrap();
+
+        for bad in [
+            "INSERT INTO tracker_intake (id, project_id, integration_id, provider, container_id, external_id, display_key, url, title, author, state, lane, kind, cause, actor, retries, created_at, updated_at)
+               VALUES ('dup-live', 'p1', 'gh-main', 'github', 'acme/shop', '7', '#7', 'https://x/7', 'Dup', 'a', 'accepted', 'draft', 'feature', 'label', 'a', 0, 1, 1)",
+            "INSERT INTO tracker_intake (id, project_id, integration_id, provider, container_id, external_id, display_key, url, title, author, state, lane, kind, cause, actor, retries, created_at, updated_at)
+               VALUES ('bad-fail', 'p1', 'plane-main', 'plane', 'ws/p', 'x2', 'APP-2', 'https://x/2', 'T', 'a', 'failed', 'draft', 'feature', 'state', 'a', 0, 1, 1)",
+            "INSERT INTO tracker_intake (id, project_id, integration_id, provider, container_id, external_id, display_key, url, title, author, state, lane, kind, cause, actor, failure, retries, created_at, updated_at)
+               VALUES ('bad-nonfail', 'p1', 'plane-main', 'plane', 'ws/p', 'x3', 'APP-3', 'https://x/3', 'T', 'a', 'accepted', 'draft', 'feature', 'state', 'a', '{}', 0, 1, 1)",
+            "INSERT INTO tracker_intake (id, project_id, integration_id, provider, container_id, external_id, display_key, url, title, author, state, lane, kind, cause, actor, retries, created_at, updated_at)
+               VALUES ('bad-state', 'p1', 'plane-main', 'plane', 'ws/p', 'x4', 'APP-4', 'https://x/4', 'T', 'a', 'unknown', 'draft', 'feature', 'state', 'a', 0, 1, 1)",
+            "INSERT INTO tracker_intake (id, project_id, integration_id, provider, container_id, external_id, display_key, url, title, author, state, lane, kind, cause, actor, retries, created_at, updated_at)
+               VALUES ('bad-retries', 'p1', 'plane-main', 'plane', 'ws/p', 'x5', 'APP-5', 'https://x/5', 'T', 'a', 'accepted', 'draft', 'feature', 'state', 'a', 4, 1, 1)",
+            "INSERT INTO tracker_intake (id, project_id, integration_id, provider, container_id, external_id, display_key, url, title, author, state, lane, kind, cause, actor, retries, created_at, updated_at)
+               VALUES ('bad-fk', 'missing', 'plane-main', 'plane', 'ws/p', 'x6', 'APP-6', 'https://x/6', 'T', 'a', 'accepted', 'draft', 'feature', 'state', 'a', 0, 1, 1)",
+            "INSERT INTO tracker_intake (id, project_id, integration_id, provider, container_id, external_id, display_key, repo_id, url, title, author, state, lane, kind, cause, actor, retries, created_at, updated_at)
+               VALUES ('bad-repo-fk', 'p1', 'gh-main', 'github', 'acme/shop', '99', '#99', 'missing', 'https://x/99', 'T', 'a', 'accepted', 'draft', 'feature', 'label', 'a', 0, 1, 1)",
+            "INSERT INTO tracker_decision_mirror (decision_id, intake_id, token) VALUES ('missing-dec', 'in-plane', 'D-AAAAAA')",
+            "INSERT INTO tracker_decision_mirror (decision_id, intake_id, token) VALUES ('dec1', 'missing-in', 'D-BBBBBB')",
+            "INSERT INTO tracker_decision_mirror (decision_id, intake_id, token, posted_comment_id) VALUES ('dec1', 'in-plane', 'D-CCCCCC', 'c2')",
+            "UPDATE tracker_decision_mirror SET reply_signal_id = 'sig1', answered_at = NULL WHERE decision_id = 'dec1'",
+        ] {
+            assert!(conn.execute(bad, []).is_err(), "{bad}");
+        }
     }
 }

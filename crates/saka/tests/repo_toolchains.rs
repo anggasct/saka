@@ -232,7 +232,7 @@ impl World {
                 entropy: Arc::new(saka_testkit::FakeEntropy::default()),
                 env: Arc::new(repos),
                 scm: world.clone(),
-                intake: world.clone(),
+                tracker: world.clone(),
                 agents: world.clone(),
                 docs: world.clone(),
                 toolchains: Arc::new(toolchains),

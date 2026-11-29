@@ -29,6 +29,7 @@ use zeroize::Zeroizing;
 
 pub use app::{API_VERSION, GitHubApp, GitHubConfig};
 use app::{As, RAW_MEDIA_TYPE, Reply, inaccessible, parse_time, split_repo};
+pub use issues::TRACKER_CAPABILITIES;
 
 pub const CAPABILITIES: ScmCapabilities = ScmCapabilities {
     provider: "github",
@@ -426,7 +427,7 @@ impl Scm for GitHub {
     }
 
     async fn can_write(&self, repo: &RepoRef, login: &str) -> PortResult<bool> {
-        self.writer(repo, login).await
+        self.writer(&repo.full_name, login).await
     }
 
     async fn post_comment(&self, repo: &RepoRef, number: u64, body: &str) -> PortResult<()> {

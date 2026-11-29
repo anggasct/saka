@@ -158,7 +158,7 @@ pub struct Ports {
     pub entropy: Arc<dyn saka_ports::Entropy>,
     pub env: Arc<dyn Environments>,
     pub scm: Arc<dyn Scm>,
-    pub intake: Arc<dyn saka_ports::IntakeSource>,
+    pub tracker: Arc<dyn saka_ports::WorkTracker>,
     pub agents: Arc<dyn Agents>,
     pub docs: Arc<dyn DocSource>,
     pub toolchains: Arc<dyn Toolchains>,
