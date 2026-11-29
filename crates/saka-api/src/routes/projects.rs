@@ -18,6 +18,7 @@ use crate::state::AppState;
     params(("Idempotency-Key" = String, Header, description = "1 to 128 printable ASCII characters")), request_body = dto::AddProjectBody,
     responses(
         (status = 201, body = dto::Project),
+        (status = 200, body = dto::Project),
         (status = "4XX", body = dto::Problem, content_type = "application/problem+json"),
         (status = 502, body = dto::Problem, content_type = "application/problem+json"),
     )
@@ -34,6 +35,7 @@ pub async fn add_project(
     let engine = tri!(s.engine().cloned());
     let respond = |p: Produced<'_>| match p {
         Produced::Project(v) => reply(StatusCode::CREATED, &dto::Project::from_view(v)),
+        Produced::ProjectRestored(v) => reply(StatusCode::OK, &dto::Project::from_view(v)),
         _ => unexpected(),
     };
     let m = Mutation {
@@ -121,18 +123,27 @@ pub async fn check_project_config(
 }
 
 #[utoipa::path(
-    get, path = "/api/v1/projects", tag = "projects", params(dto::ListQuery),
+    get, path = "/api/v1/projects", tag = "projects", params(dto::ProjectListQuery),
     responses((status = 200, body = dto::Page<dto::Project>), (status = 422, body = dto::Problem, content_type = "application/problem+json"))
 )]
-pub async fn list_projects(State(s): State<AppState>, Query(q): Query<dto::ListQuery>) -> Response {
+pub async fn list_projects(
+    State(s): State<AppState>,
+    Query(q): Query<dto::ProjectListQuery>,
+) -> Response {
     let engine = tri!(s.engine());
-    let p = tri!(page(q.cursor.as_deref(), q.limit, "projects"));
-    let paged = tri!(engine.projects(&p));
+    let include_removed = q.include_removed.unwrap_or(false);
+    let scope = if include_removed {
+        "projects:all"
+    } else {
+        "projects"
+    };
+    let p = tri!(page(q.cursor.as_deref(), q.limit, scope));
+    let paged = tri!(engine.projects(&p, include_removed));
     ok(
         StatusCode::OK,
         &dto::Page {
             items: paged.items.iter().map(dto::Project::from_view).collect(),
-            next_cursor: paged.next.map(|k| encode_cursor(k, "projects")),
+            next_cursor: paged.next.map(|k| encode_cursor(k, scope)),
         },
     )
 }
@@ -195,6 +206,56 @@ pub async fn reload_project(
             engine
                 .reload_project_config(project, ReloadTrigger::Operator, &cause, Some(&action))
                 .await
+                .map(|_| Some(project))
+                .map_err(|e| (e, known.then_some(project)))
+        },
+    )
+    .await
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/projects/{project_id}/actions/remove", tag = "projects",
+    params(("project_id" = uuid::Uuid, Path), ("Idempotency-Key" = String, Header, description = "1 to 128 printable ASCII characters")), request_body = dto::RemoveProjectBody,
+    responses(
+        (status = 200, body = dto::Project),
+        (status = "4XX", body = dto::Problem, content_type = "application/problem+json"),
+    )
+)]
+pub async fn remove_project(
+    State(s): State<AppState>,
+    Path(project): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let key = tri!(require_key(&headers));
+    let project = ProjectId(tri!(path_id(&project)));
+    let req: dto::RemoveProjectBody = tri!(body(&raw));
+    let engine = tri!(s.engine().cloned());
+    let known = tri!(engine.project(project)).is_some();
+    let respond = |p: Produced<'_>| match p {
+        Produced::Project(v) => reply(StatusCode::OK, &dto::Project::from_view(v)),
+        _ => unexpected(),
+    };
+    let m = Mutation {
+        name: "project.remove",
+        target_type: "project",
+        target_id: Some(project.0),
+        reason: Some(req.reason.clone()),
+    };
+    let cancel_tasks = req.cancel_tasks.unwrap_or(false);
+    mutate(
+        &s,
+        key,
+        &method,
+        uri.path(),
+        &raw,
+        m,
+        &respond,
+        |cause, action| async move {
+            engine
+                .remove_project(project, &req.reason, cancel_tasks, &cause, Some(&action))
                 .map(|_| Some(project))
                 .map_err(|e| (e, known.then_some(project)))
         },

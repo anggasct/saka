@@ -4012,3 +4012,76 @@ fn spec_chat_close_and_json_wait_match_session_conventions() {
     );
     assert_eq!(code(&after_teardown), 1, "404 after teardown");
 }
+
+#[test]
+fn project_remove_hides_from_list_shows_with_all_and_restores_via_add() {
+    let layout = Layout {
+        saka_toml: saka_toml("shop", &[repo_entry("shop", SHOP_REPO, "")]),
+        ..Layout::default()
+    };
+    let sim = Sim::multi_repo(SimConfig::default(), &layout);
+    let pid = sim.project_id.0.to_string();
+    let server = serve(&sim);
+
+    let removed = saka(
+        &server,
+        &["project", "remove", "shop", "--reason", "project completed"],
+    );
+    assert_eq!(
+        code(&removed),
+        0,
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(
+        stdout(&removed).contains("project shop removed"),
+        "{}",
+        stdout(&removed)
+    );
+
+    let list_active = saka(&server, &["project", "list"]);
+    assert_eq!(code(&list_active), 0);
+    assert!(
+        !stdout(&list_active).contains(&pid),
+        "{}",
+        stdout(&list_active)
+    );
+
+    let list_all = saka(&server, &["project", "list", "--all"]);
+    assert_eq!(code(&list_all), 0);
+    assert!(stdout(&list_all).contains(&pid), "{}", stdout(&list_all));
+    assert!(
+        stdout(&list_all).contains("removed"),
+        "{}",
+        stdout(&list_all)
+    );
+
+    let restored = saka(
+        &server,
+        &[
+            "--json",
+            "project",
+            "add",
+            &format!("https://github.com/{}", saka_testkit::DOCS_REPO),
+            "--path",
+            "docs",
+        ],
+    );
+    assert_eq!(
+        code(&restored),
+        0,
+        "{}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    let body = json(&restored);
+    assert_eq!(body["id"], pid);
+    assert_eq!(body["status"], "active");
+
+    let list_again = saka(&server, &["project", "list"]);
+    assert_eq!(code(&list_again), 0);
+    assert!(
+        stdout(&list_again).contains(&pid),
+        "{}",
+        stdout(&list_again)
+    );
+}

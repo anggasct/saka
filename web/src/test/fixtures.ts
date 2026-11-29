@@ -40,6 +40,9 @@ export const project: ProjectItem = {
   config_sha256: `sha256:${"4b8e".padEnd(64, "0")}`,
   config_error: null,
   warnings: [],
+  status: "active",
+  removed_at: null,
+  removed_reason: null,
   created_at: "2026-10-31T10:00:00.000Z",
   updated_at: "2026-10-31T10:00:00.000Z",
 };

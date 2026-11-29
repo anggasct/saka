@@ -1,15 +1,24 @@
+use saka_core::Ctx;
+use saka_core::draft::{self, DraftInput};
+use saka_core::event::Event;
 use saka_core::ids::{ProjectId, RepoId};
 use saka_core::model::Project;
 use saka_core::paths::{self, PathIssue};
 use saka_core::rejection::Rejection;
+use saka_core::spec;
+use saka_core::task::{self, TaskInput};
+use saka_core::vocab::SpecState;
 use saka_ports::{Blob, RepoRef};
-use saka_store::{list, read};
+use saka_store::draft::{self as draft_rows, DraftSet};
+use saka_store::inbox::{self as inbox_rows, InboxDismissal};
+use saka_store::{Batch, TaskSet, list, read};
+use serde_json::{Value, json};
 
-use crate::action::Action;
-use crate::commands::{NewBinding, NewProject, NewRepo, SpecFile};
+use crate::action::{Action, Produced};
+use crate::commands::{NewBinding, NewProject, NewRepo, SpecFile, reason};
 use crate::project_config;
 use crate::views::{ProjectView, SpecView};
-use crate::{Cause, Engine, EngineError, Result};
+use crate::{Cause, Engine, EngineError, IdsSource, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Integration {
@@ -389,16 +398,192 @@ impl Engine {
     }
 
     pub(crate) fn refuse_existing_project(&self, repo: RepoId, project_path: &str) -> Result<()> {
-        if let Some(id) = self
-            .store
-            .read(|c| list::project_at(c, repo, project_path))?
-        {
+        let found = self.store.read(|c| {
+            let Some(id) = list::project_at(c, repo, project_path)? else {
+                return Ok(None);
+            };
+            read::load_project(c, id)
+        })?;
+        if let Some(p) = found.filter(|p| !p.is_removed()) {
             return Err(Rejection::ProjectExists {
-                project_id: id.0.to_string(),
+                project_id: p.id.0.to_string(),
             }
             .into());
         }
         Ok(())
+    }
+
+    pub(crate) fn require_active_project(&self, project_id: ProjectId) -> Result<Project> {
+        let project = self
+            .store
+            .read(|c| read::load_project(c, project_id))?
+            .ok_or(Rejection::NotFound)?;
+        if project.is_removed() {
+            return Err(Rejection::ProjectRemoved.into());
+        }
+        Ok(project)
+    }
+
+    pub(crate) fn active_workspace_of(&self, project_id: ProjectId) -> Result<(Project, RepoRef)> {
+        let (project, repo_ref) = self.workspace_of(project_id)?;
+        if project.is_removed() {
+            return Err(Rejection::ProjectRemoved.into());
+        }
+        Ok((project, repo_ref))
+    }
+
+    pub fn remove_project(
+        &self,
+        project_id: ProjectId,
+        why: &str,
+        cancel_tasks: bool,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<ProjectView> {
+        let reason = reason(why)?;
+        let _guard = self.locked()?;
+        let now = self.now();
+        let (project, active_tasks, active_drafts, specs, open_inbox) = self.store.read(|c| {
+            let Some(project) = read::load_project(c, project_id)? else {
+                return Ok((None, Vec::new(), Vec::new(), Vec::new(), Vec::new()));
+            };
+            let task_ids = read::active_work_item_ids(c, project_id)?;
+            let tasks = if task_ids.is_empty() {
+                Vec::new()
+            } else {
+                read::load_tasks(c, TaskSet::Ids(&task_ids), &self.cfg.workflow_policy)?
+            };
+            let drafts: Vec<_> = draft_rows::load_drafts(c, DraftSet::Project(project_id))?
+                .into_iter()
+                .filter(|d| !d.draft.state.is_terminal())
+                .collect();
+            let specs = read::project_specs(c, project_id)?;
+            let inbox = inbox_rows::open_of_project(c, project_id)?;
+            Ok((Some(project), tasks, drafts, specs, inbox))
+        })?;
+        let project = project.ok_or(Rejection::NotFound)?;
+        if project.is_removed() {
+            return Err(Rejection::ProjectRemoved.into());
+        }
+        if !cancel_tasks && (!active_tasks.is_empty() || !active_drafts.is_empty()) {
+            let tasks = active_tasks
+                .iter()
+                .map(|t| {
+                    json!({
+                        "work_item_id": t.item.id,
+                        "task_key": t.item.task_key,
+                        "state": t.item.state,
+                    })
+                })
+                .collect();
+            let drafts = active_drafts
+                .iter()
+                .map(|d| {
+                    json!({
+                        "spec_draft_id": d.draft.id,
+                        "path": d.draft.path,
+                        "state": d.draft.state,
+                    })
+                })
+                .collect();
+            return Err(Rejection::ProjectHasActiveTasks {
+                tasks: Value::Array(tasks),
+                drafts: Value::Array(drafts),
+            }
+            .into());
+        }
+        let mut batch = Batch::new(now);
+        if cancel_tasks {
+            for task in active_tasks {
+                let mut ids = IdsSource(&*self.ports.ids);
+                let mut ctx = Ctx { now, ids: &mut ids };
+                let events = task::decide(
+                    &task,
+                    TaskInput::Cancel {
+                        reason: reason.clone(),
+                    },
+                    &self.cfg.loop_cfg,
+                    &mut ctx,
+                )?;
+                let after = self.apply(&mut batch, task, &events, Some(project_id), cause, now)?;
+                if !events.is_empty() {
+                    batch.tasks.push(after);
+                }
+            }
+            for draft in active_drafts {
+                let mut ids = IdsSource(&*self.ports.ids);
+                let mut ctx = Ctx { now, ids: &mut ids };
+                let events = draft::decide(
+                    &draft,
+                    DraftInput::Cancel {
+                        reason: reason.clone(),
+                    },
+                    &self.cfg.draft,
+                    &mut ctx,
+                )?;
+                let mut after = draft;
+                for e in &events {
+                    after = draft::evolve(Some(after), e, now).ok_or_else(|| {
+                        EngineError::Internal(format!("evolve dropped the draft on {}", e.kind()))
+                    })?;
+                    for job in draft::react(&after, e, now) {
+                        self.push_job(&mut batch, job, Some(project_id), cause);
+                    }
+                    crate::log_runtime(e, &cause.actor);
+                    self.observe_draft(e, &after);
+                    self.push_event(&mut batch, e, Some(project_id), cause, now);
+                }
+                if !events.is_empty() {
+                    batch.drafts.push(after);
+                }
+            }
+            for s in specs
+                .into_iter()
+                .filter(|s| matches!(s.state, SpecState::Draft | SpecState::Ready))
+            {
+                let events = spec::withdraw(&s, &[], reason.clone())?;
+                let mut after = Some(s);
+                for e in &events {
+                    after = spec::evolve(after, e, now);
+                    self.push_event(&mut batch, e, Some(project_id), cause, now);
+                }
+                batch.specs.extend(after);
+            }
+        }
+        for item in open_inbox {
+            let event = Event::InboxItemDismissed {
+                inbox_item_id: item.id,
+                project_id,
+                subject: item.subject,
+                source_id: item.source_id,
+                reason: "project_removed".to_string(),
+            };
+            self.push_event(&mut batch, &event, Some(project_id), cause, now);
+            batch.inbox_dismissals.push(InboxDismissal { id: item.id });
+        }
+        let removed_event = Event::ProjectRemoved {
+            project_id,
+            reason,
+            actor: cause.actor.clone(),
+        };
+        let after = self
+            .evolve_workspace(
+                &mut batch,
+                Some(project),
+                &[removed_event],
+                project_id,
+                cause,
+            )
+            .ok_or_else(|| EngineError::Internal("remove dropped the project".into()))?;
+        let view = self.project_view_with(after, &[])?;
+        if let Some(action) = action {
+            let reply = (action.respond)(Produced::Project(&view));
+            batch.action =
+                Some(action.record(self, cause, Some(project_id), Some(project_id.0), reply));
+        }
+        self.commit(&batch)?;
+        tracing::info!(project_id = %project_id, "workspace.project.removed");
+        Ok(view)
     }
 
     pub(crate) fn workspace_of(&self, project_id: ProjectId) -> Result<(Project, RepoRef)> {
@@ -426,7 +611,7 @@ impl Engine {
         cause: &Cause,
         action: Option<&Action<'_>>,
     ) -> Result<(SpecView, bool)> {
-        let (project, repo_ref) = self.workspace_of(project_id)?;
+        let (project, repo_ref) = self.active_workspace_of(project_id)?;
         paths::check_spec_path(&project.project_path, path)
             .map_err(|issue| invalid("path", path_code(issue)))?;
         let file = self

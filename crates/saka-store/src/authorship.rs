@@ -99,7 +99,7 @@ pub fn user_mode_projects_on(conn: &Connection, integration_id: &str) -> Result<
          JOIN project p ON p.id = a.project_id
          JOIN project_repo pr ON pr.project_id = p.id
          JOIN repo r ON r.id = pr.repo_id
-         WHERE a.mode = 'user' AND r.integration_id = ?1
+         WHERE a.mode = 'user' AND r.integration_id = ?1 AND p.removed_at IS NULL
          ORDER BY p.name, p.id",
     )?;
     let mut q = stmt.query([integration_id])?;

@@ -43,6 +43,52 @@ export type BlockedRepo = {
   tasks: { id: string; key: string; state: string }[];
 };
 
+export type ActiveProjectTask = {
+  id: string;
+  key: string;
+  state: string;
+};
+
+export type ActiveProjectDraft = {
+  id: string;
+  path: string;
+  state: string;
+};
+
+export function activeProjectTasks(
+  params: Record<string, unknown>,
+): ActiveProjectTask[] {
+  const tasks = params.tasks;
+  if (!Array.isArray(tasks)) {
+    return [];
+  }
+  return tasks.map((raw) => {
+    const item = record(raw);
+    return {
+      id: text(item.work_item_id),
+      key: text(item.task_key),
+      state: text(item.state),
+    };
+  });
+}
+
+export function activeProjectDrafts(
+  params: Record<string, unknown>,
+): ActiveProjectDraft[] {
+  const drafts = params.drafts;
+  if (!Array.isArray(drafts)) {
+    return [];
+  }
+  return drafts.map((raw) => {
+    const item = record(raw);
+    return {
+      id: text(item.spec_draft_id),
+      path: text(item.path),
+      state: text(item.state),
+    };
+  });
+}
+
 export function blockedRepos(params: Record<string, unknown>): BlockedRepo[] {
   const repos = params.repos;
   if (!Array.isArray(repos)) {

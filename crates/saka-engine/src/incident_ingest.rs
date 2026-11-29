@@ -88,7 +88,7 @@ impl Engine {
 
     fn project_of_source(&self, source: &Source) -> Result<Project> {
         let found = self.store.read(|c| {
-            for id in list::project_ids(c)? {
+            for id in list::active_project_ids(c)? {
                 if let Some(project) = read::load_project(c, id)?
                     && source.is_for(project.id, &project.name)
                 {

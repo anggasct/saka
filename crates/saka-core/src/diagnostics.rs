@@ -1249,6 +1249,9 @@ pub fn user_token(project_name: &str, token: Option<&ProjectUserToken>, now: Tim
 }
 
 pub fn project_config(project: &Project, overlaps: &[ScopeOverlap]) -> Vec<Finding> {
+    if project.is_removed() {
+        return vec![Finding::skip("project_removed", json!({}))];
+    }
     if let Some(e) = &project.config_error {
         return vec![Finding::fail(
             "project_config_rejected",
@@ -2064,6 +2067,9 @@ mod tests {
             hook_skip: Vec::new(),
             verify: Default::default(),
             repos: Vec::new(),
+            removed_at: None,
+            removed_reason: None,
+            removed_by: None,
             created_at: NOW,
             updated_at: NOW,
         }

@@ -12,6 +12,8 @@ export const EVENT_KINDS = [
   "workspace.project.config_changed",
   "workspace.project.config_rejected",
   "workspace.project.config_error_cleared",
+  "workspace.project.removed",
+  "workspace.project.restored",
   "workspace.project.authorship_set",
   "workspace.project.user_token_set",
   "workspace.project.user_token_removed",

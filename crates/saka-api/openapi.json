@@ -1846,6 +1846,15 @@
               "format": "int32",
               "minimum": 0
             }
+          },
+          {
+            "name": "include_removed",
+            "in": "query",
+            "description": "Include removed projects in the list; defaults to `false`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -1896,6 +1905,15 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
           "201": {
             "content": {
               "application/json": {
@@ -2079,6 +2097,64 @@
             }
           },
           "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/actions/remove": {
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "operationId": "remove_project",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 128 printable ASCII characters",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveProjectBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "4XX": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10899,6 +10975,7 @@
                 "config_sha256",
                 "warnings",
                 "allow_unreviewed_chore",
+                "status",
                 "created_at",
                 "updated_at"
               ],
@@ -10945,12 +11022,30 @@
                 "name": {
                   "type": "string"
                 },
+                "removed_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Timestamp when the project was removed, or `null` while active."
+                },
+                "removed_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Operator reason recorded when the project was removed, or `null` while active."
+                },
                 "repos": {
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/ProjectRepo"
                   },
                   "description": "Bindings from `saka.toml`, the default first, then by `name`."
+                },
+                "status": {
+                  "type": "string",
+                  "description": "`active | removed`. A removed project stays readable for history, refuses mutations, and can be restored by re-registering."
                 },
                 "updated_at": {
                   "type": "string"
@@ -12407,6 +12502,7 @@
           "config_sha256",
           "warnings",
           "allow_unreviewed_chore",
+          "status",
           "created_at",
           "updated_at"
         ],
@@ -12453,12 +12549,30 @@
           "name": {
             "type": "string"
           },
+          "removed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Timestamp when the project was removed, or `null` while active."
+          },
+          "removed_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Operator reason recorded when the project was removed, or `null` while active."
+          },
           "repos": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ProjectRepo"
             },
             "description": "Bindings from `saka.toml`, the default first, then by `name`."
+          },
+          "status": {
+            "type": "string",
+            "description": "`active | removed`. A removed project stays readable for history, refuses mutations, and can be restored by re-registering."
           },
           "updated_at": {
             "type": "string"
@@ -13008,6 +13122,27 @@
             "description": "`false` when the file does not exist at that commit."
           }
         }
+      },
+      "RemoveProjectBody": {
+        "type": "object",
+        "description": "Request body that removes a project from Saka while keeping its history.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "cancel_tasks": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Cancel active tasks and drafts of the project before removing it; defaults to `false`."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the project is being removed, 1 to 500 characters."
+          }
+        },
+        "additionalProperties": false
       },
       "RepoAutonomy": {
         "type": "object",

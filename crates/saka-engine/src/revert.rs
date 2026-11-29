@@ -71,6 +71,7 @@ impl Engine {
         let _guard = self.locked()?;
         let now = self.now();
         let origin = self.load_task(id)?;
+        self.require_active_project(origin.item.project_id)?;
         if expected_version.is_some_and(|v| origin.item.version != v) {
             return Err(Rejection::VersionStale.into());
         }

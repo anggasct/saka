@@ -20,7 +20,10 @@ export type Measure = components["schemas"]["Measure"];
 const LIMIT = 200;
 
 export const deliveryKeys = {
-  projects: () => [QUERY_ROOTS.projects] as const,
+  projects: (includeRemoved = false) =>
+    includeRemoved
+      ? ([QUERY_ROOTS.projects, "all"] as const)
+      : ([QUERY_ROOTS.projects] as const),
   project: (id: string) => [QUERY_ROOTS.projects, id] as const,
   specs: (projectId: string) => [QUERY_ROOTS.specs, projectId] as const,
   spec: (id: string) => [QUERY_ROOTS.specs, "detail", id] as const,
@@ -32,13 +35,17 @@ export const deliveryKeys = {
     [QUERY_ROOTS.permissions, "pending", workItemId] as const,
 };
 
-export function useProjects() {
+export function useProjects(includeRemoved = false) {
   return useQuery({
-    queryKey: deliveryKeys.projects(),
+    queryKey: deliveryKeys.projects(includeRemoved),
     queryFn: async ({ signal }) =>
       unwrap(
         await api.GET("/api/v1/projects", {
-          params: { query: { limit: LIMIT } },
+          params: {
+            query: includeRemoved
+              ? { limit: LIMIT, include_removed: true }
+              : { limit: LIMIT },
+          },
           signal,
         }),
       ).items,

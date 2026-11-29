@@ -328,6 +328,9 @@ impl Engine {
         let _guard = self.locked()?;
         let now = self.now();
         let task = self.load_task(id)?;
+        if mode == Mode::Command {
+            self.require_active_project(task.item.project_id)?;
+        }
         let events = match input {
             Some(input) => {
                 log_stale(id, task::stale_input(&task, &input));

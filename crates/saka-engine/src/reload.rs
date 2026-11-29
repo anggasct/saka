@@ -85,7 +85,7 @@ impl Engine {
         cause: &Cause,
         action: Option<&Action<'_>>,
     ) -> Result<ReloadView> {
-        let (project, workspace) = self.workspace_of(project_id)?;
+        let (project, workspace) = self.active_workspace_of(project_id)?;
         let repo = self
             .store
             .read(|c| read::load_repo(c, project.workspace_repo_id))?
@@ -283,7 +283,7 @@ impl Engine {
         if secs == 0 {
             return Ok(Vec::new());
         }
-        let ids = self.store.read(list::project_ids)?;
+        let ids = self.store.read(list::active_project_ids)?;
         Ok(ids
             .into_iter()
             .map(|id| (id, reload_job(id, now, secs)))

@@ -660,6 +660,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/projects/{project_id}/actions/remove": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["remove_project"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/projects/{project_id}/authorship": {
     parameters: {
       query?: never;
@@ -3051,8 +3067,14 @@ export interface components {
         /** Format: uuid */
         id: string;
         name: string;
+        /** @description Timestamp when the project was removed, or `null` while active. */
+        removed_at?: string | null;
+        /** @description Operator reason recorded when the project was removed, or `null` while active. */
+        removed_reason?: string | null;
         /** @description Bindings from `saka.toml`, the default first, then by `name`. */
         repos: components["schemas"]["ProjectRepo"][];
+        /** @description `active | removed`. A removed project stays readable for history, refuses mutations, and can be restored by re-registering. */
+        status: string;
         updated_at: string;
         warnings: components["schemas"]["ProjectWarning"][];
         /** @description The workflow in force, from `[workflow]` in `saka.toml`. */
@@ -3485,8 +3507,14 @@ export interface components {
       /** Format: uuid */
       id: string;
       name: string;
+      /** @description Timestamp when the project was removed, or `null` while active. */
+      removed_at?: string | null;
+      /** @description Operator reason recorded when the project was removed, or `null` while active. */
+      removed_reason?: string | null;
       /** @description Bindings from `saka.toml`, the default first, then by `name`. */
       repos: components["schemas"]["ProjectRepo"][];
+      /** @description `active | removed`. A removed project stays readable for history, refuses mutations, and can be restored by re-registering. */
+      status: string;
       updated_at: string;
       warnings: components["schemas"]["ProjectWarning"][];
       /** @description The workflow in force, from `[workflow]` in `saka.toml`. */
@@ -3662,6 +3690,13 @@ export interface components {
       matches: boolean;
       /** @description `false` when the file does not exist at that commit. */
       present: boolean;
+    };
+    /** @description Request body that removes a project from Saka while keeping its history. */
+    RemoveProjectBody: {
+      /** @description Cancel active tasks and drafts of the project before removing it; defaults to `false`. */
+      cancel_tasks?: boolean | null;
+      /** @description Why the project is being removed, 1 to 500 characters. */
+      reason: string;
     };
     /**
      * @description How much the loop may do on its own in this repo: the lowest of what the operator allows and what
@@ -5832,6 +5867,8 @@ export interface operations {
       query?: {
         cursor?: string;
         limit?: number;
+        /** @description Include removed projects in the list; defaults to `false`. */
+        include_removed?: boolean;
       };
       header?: never;
       path?: never;
@@ -5873,6 +5910,14 @@ export interface operations {
       };
     };
     responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Project"];
+        };
+      };
       201: {
         headers: {
           [name: string]: unknown;
@@ -6002,6 +6047,42 @@ export interface operations {
         };
         content: {
           "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      "4XX": {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  remove_project: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description 1 to 128 printable ASCII characters */
+        "Idempotency-Key": string;
+      };
+      path: {
+        project_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RemoveProjectBody"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Project"];
         };
       };
       "4XX": {

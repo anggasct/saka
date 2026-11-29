@@ -103,6 +103,24 @@ pub enum Event {
         project_id: ProjectId,
         commit: String,
     },
+    #[serde(rename = "workspace.project.removed")]
+    ProjectRemoved {
+        project_id: ProjectId,
+        reason: String,
+        actor: String,
+    },
+    #[serde(rename = "workspace.project.restored")]
+    ProjectRestored {
+        project_id: ProjectId,
+        name: String,
+        base_branch: String,
+        config_commit: String,
+        config_sha256: String,
+        workflow: Workflow,
+        hook_skip: Vec<String>,
+        verify: BTreeMap<String, VerifySpec>,
+        repos: Vec<ProjectRepo>,
+    },
     #[serde(rename = "workspace.project.authorship_set")]
     ProjectAuthorshipSet {
         project_id: ProjectId,
@@ -1289,6 +1307,8 @@ impl Event {
             | E::ProjectConfigChanged { project_id, .. }
             | E::ProjectConfigRejected { project_id, .. }
             | E::ProjectConfigErrorCleared { project_id, .. }
+            | E::ProjectRemoved { project_id, .. }
+            | E::ProjectRestored { project_id, .. }
             | E::ProjectAuthorshipSet { project_id, .. }
             | E::ProjectUserTokenSet { project_id, .. }
             | E::ProjectUserTokenRemoved { project_id }

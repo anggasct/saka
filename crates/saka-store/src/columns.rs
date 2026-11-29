@@ -90,7 +90,7 @@ macro_rules! project_columns {
         project_columns!("")
     };
     ($prefix:literal) => {
-        qualified!($prefix: "id", "name", "workspace_repo_id", "project_path", "base_branch", "config_commit", "created_at", "updated_at", "config_sha256", "config_error", "workflow", "hook_skip", "verify")
+        qualified!($prefix: "id", "name", "workspace_repo_id", "project_path", "base_branch", "config_commit", "config_sha256", "config_error", "hook_skip", "workflow", "verify", "removed_at", "removed_reason", "removed_by", "created_at", "updated_at")
     };
 }
 

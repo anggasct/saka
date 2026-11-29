@@ -74,7 +74,10 @@ fn the_migration_adds_an_empty_replaced_head_to_existing_change_requests() {
         conn.execute_batch(ROWS).unwrap();
     }
     let store = Store::open(&path, &dir.path().join("backups"), Timestamp(10)).unwrap();
-    assert_eq!(store.migration().applied, vec![51, 52]);
+    assert_eq!(
+        store.migration().applied,
+        (51..=saka_store::latest_migration()).collect::<Vec<_>>()
+    );
     drop(store);
 
     let conn = Connection::open(&path).unwrap();

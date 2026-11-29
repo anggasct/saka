@@ -99,6 +99,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
         include_str!("../migrations/0051_change_replaced_head.sql"),
     ),
     (52, include_str!("../migrations/0052_architect_chat.sql")),
+    (53, include_str!("../migrations/0053_project_remove.sql")),
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -1028,5 +1029,84 @@ mod tests {
                 binary: 1
             })
         ));
+    }
+
+    #[test]
+    fn migration_0053_preserves_existing_projects_and_enforces_removed_invariant() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("backups");
+        let mut conn = Connection::open(dir.path().join("saka.db")).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let pre = migrate_with(&mut conn, &MIGRATIONS[..52], &backups, Timestamp(1)).unwrap();
+        assert_eq!(pre.applied.last(), Some(&52));
+        let commit = "a".repeat(40);
+        let sha = format!("sha256:{}", "b".repeat(64));
+        conn.execute(
+            "INSERT INTO repo (id, integration_id, provider, full_name, url, default_branch, created_at, updated_at)
+             VALUES ('r1', 'github', 'github', 'acme/shop', 'https://github.com/acme/shop', 'main', 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project (id, name, workspace_repo_id, project_path, base_branch, config_commit,
+               config_sha256, config_error, workflow, hook_skip, verify, created_at, updated_at)
+             VALUES ('p1', 'shop', 'r1', 'docs', 'main', ?1, ?2, NULL,
+               '{\"preset\":\"full_loop\",\"spec\":true,\"change_request\":null,\"stages\":[]}',
+               '[]', '{}', 10, 20)",
+            params![commit, sha],
+        )
+        .unwrap();
+        let post = migrate_with(&mut conn, MIGRATIONS, &backups, Timestamp(2)).unwrap();
+        assert_eq!(post.applied, vec![53]);
+        let (name, removed_at, removed_reason, removed_by): (
+            String,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+        ) = conn
+            .query_row(
+                "SELECT name, removed_at, removed_reason, removed_by FROM project WHERE id = 'p1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(name, "shop");
+        assert_eq!(removed_at, None);
+        assert_eq!(removed_reason, None);
+        assert_eq!(removed_by, None);
+        assert_eq!(
+            ids(
+                &conn,
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'project' AND sql IS NOT NULL ORDER BY name"
+            ),
+            vec!["project_active_idx", "project_workspace_repo_idx"]
+        );
+        for bad in [
+            "UPDATE project SET removed_at = 30 WHERE id = 'p1'",
+            "UPDATE project SET removed_at = 30, removed_reason = 'done' WHERE id = 'p1'",
+            "UPDATE project SET removed_at = 30, removed_by = 'operator:local' WHERE id = 'p1'",
+            "UPDATE project SET removed_reason = 'done', removed_by = 'operator:local' WHERE id = 'p1'",
+            "UPDATE project SET removed_at = 30, removed_reason = '', removed_by = 'operator:local' WHERE id = 'p1'",
+        ] {
+            assert!(conn.execute(bad, []).is_err(), "{bad}");
+        }
+        let too_long = "x".repeat(501);
+        assert!(
+            conn.execute(
+                "UPDATE project SET removed_at = 30, removed_reason = ?1, removed_by = 'operator:local' WHERE id = 'p1'",
+                [too_long],
+            )
+            .is_err()
+        );
+        conn.execute(
+            "UPDATE project SET removed_at = 30, removed_reason = 'archived', removed_by = 'operator:local' WHERE id = 'p1'",
+            [],
+        )
+        .unwrap();
+        let broken: Option<String> = conn
+            .query_row("PRAGMA foreign_key_check", [], |r| r.get(0))
+            .optional()
+            .unwrap();
+        assert_eq!(broken, None);
     }
 }

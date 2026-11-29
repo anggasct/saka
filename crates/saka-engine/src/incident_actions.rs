@@ -94,7 +94,7 @@ impl Engine {
             }
             IncidentState::Open => {}
         }
-        let project = self.load_project_row(found.project_id)?;
+        let project = self.require_active_project(found.project_id)?;
         let source = self
             .incident_source_config(&found.source)
             .ok_or_else(|| crate::register::invalid("source", "unknown"))?;
@@ -175,6 +175,7 @@ impl Engine {
             .read(|c| rows::load(c, id))?
             .ok_or(EngineError::Rejected(Rejection::NotFound))?;
         let project = current.project_id;
+        self.require_active_project(project)?;
         let events = incident::decide(
             &current,
             Input::Dismiss {
@@ -209,9 +210,9 @@ impl Engine {
         let cause = self.cause(INTAKE_ACTOR);
         match self.incident_draft_fix_with(id, None, &cause, None).await {
             Ok(_) => Ok(Effect::Nothing),
-            Err(EngineError::Rejected(Rejection::IncidentHandling | Rejection::IncidentClosed)) => {
-                Ok(Effect::Skipped)
-            }
+            Err(EngineError::Rejected(
+                Rejection::IncidentHandling | Rejection::IncidentClosed | Rejection::ProjectRemoved,
+            )) => Ok(Effect::Skipped),
             Err(e) => Err(internal(e)),
         }
     }

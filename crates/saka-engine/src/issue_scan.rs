@@ -4,7 +4,6 @@ use saka_core::external;
 use saka_core::ids::{IssueIntakeId, ProjectId, RepoId};
 use saka_core::issue_intake::{Input, IssueIntake};
 use saka_core::job::{Job, JobKind};
-use saka_core::rejection::Rejection;
 use saka_core::time::Timestamp;
 use saka_core::vocab::{IssueCause, IssueIntakeState, IssueTrigger, SpecState, WorkItemState};
 use saka_core::workflow::{IssueCandidate, IssueEntry};
@@ -71,7 +70,7 @@ impl Engine {
     pub(crate) fn issue_scan_jobs(&self, now: Timestamp) -> Result<Vec<(ProjectId, Job)>> {
         let period = self.cfg.loop_cfg.poll_interval_ms;
         let projects = self.store.read(|c| {
-            let ids = saka_store::list::project_ids(c)?;
+            let ids = saka_store::list::active_project_ids(c)?;
             ids.into_iter()
                 .filter_map(|id| read::load_project(c, id).transpose())
                 .collect::<std::result::Result<Vec<_>, _>>()
@@ -195,10 +194,7 @@ impl Engine {
         repo_id: RepoId,
     ) -> Result<IssueScanReport> {
         let started = self.now();
-        let project = self
-            .store
-            .read(|c| read::load_project(c, project_id))?
-            .ok_or(Rejection::NotFound)?;
+        let project = self.require_active_project(project_id)?;
         let Some(entry) = project.workflow.issue.clone() else {
             return Ok(IssueScanReport::default());
         };

@@ -362,6 +362,9 @@ impl Engine {
             .store
             .read(|c| read::load_project(c, id))?
             .ok_or_else(|| EngineError::Internal("listed project without a row".into()))?;
+        if project.is_removed() {
+            return Ok(None);
+        }
         Ok(Some(RegisteredProject {
             id,
             name: project.name,

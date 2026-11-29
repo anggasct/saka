@@ -26,7 +26,7 @@ pub use state::{ApiConfig, AppState};
 #[openapi(
     info(title = "Saka control API", version = "1", description = "Local control API of a Saka server."),
     paths(
-        routes::projects::add_project, routes::projects::check_project_config, routes::projects::list_projects, routes::projects::get_project, routes::projects::reload_project,
+        routes::projects::add_project, routes::projects::check_project_config, routes::projects::list_projects, routes::projects::get_project, routes::projects::reload_project, routes::projects::remove_project,
         routes::projects::set_secret, routes::projects::list_secrets, routes::projects::remove_secret,
         routes::projects::get_authorship, routes::projects::set_authorship, routes::projects::set_user_token,
         routes::projects::remove_user_token,
@@ -88,6 +88,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/projects/{project_id}/actions/reload",
             post(routes::projects::reload_project),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/actions/remove",
+            post(routes::projects::remove_project),
         )
         .route(
             "/api/v1/projects/{project_id}/authorship",

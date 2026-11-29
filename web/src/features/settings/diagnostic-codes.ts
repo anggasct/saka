@@ -87,6 +87,7 @@ export const DIAGNOSTIC_CODES = {
     "user_link_absent",
     "user_token_absent",
     "repo_unreachable",
+    "project_removed",
   ],
   fix: [
     "fix_config",

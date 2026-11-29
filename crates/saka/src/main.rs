@@ -480,7 +480,21 @@ enum ProjectCmd {
         #[arg(help = "Default: the repo's default branch", long)]
         base_branch: Option<String>,
     },
-    List,
+    List {
+        #[arg(help = "Include removed projects", long)]
+        all: bool,
+    },
+    #[command(
+        about = "Removes a project from Saka while keeping its history; stops polling, webhooks, and doctor checks"
+    )]
+    Remove {
+        #[arg(help = "Project id or name")]
+        project: String,
+        #[arg(help = "Why the project is being removed", long)]
+        reason: String,
+        #[arg(help = "Cancel active tasks and drafts before removing", long)]
+        cancel_tasks: bool,
+    },
     #[command(
         about = "Re-reads `saka.toml` at the tip of the base branch and applies it; exit 1 if refused"
     )]
@@ -1297,7 +1311,12 @@ fn run(cli: Cli) -> Result<ExitCode, ExitCode> {
                             .project_add(&workspace_url, &path, base_branch.as_deref())
                             .await
                     }
-                    ProjectCmd::List => client.project_list().await,
+                    ProjectCmd::List { all } => client.project_list(all).await,
+                    ProjectCmd::Remove {
+                        project,
+                        reason,
+                        cancel_tasks,
+                    } => client.project_remove(&project, &reason, cancel_tasks).await,
                     ProjectCmd::Reload { project } => client.project_reload(&project).await,
                     ProjectCmd::Authorship { project, mode } => {
                         client

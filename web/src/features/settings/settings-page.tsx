@@ -14,6 +14,10 @@ import { EnvironmentsSection } from "./environments-section";
 import { HooksSection } from "./hooks-section";
 import { IncidentSourcesSection } from "./incident-sources-section";
 import { PermissionsSection } from "./permissions-section";
+import {
+  RemovedProjectBanner,
+  RemoveProjectSection,
+} from "./remove-project-section";
 import { ReposSection } from "./repos-section";
 import { SecretsSection } from "./secrets-section";
 import { WorkflowSection } from "./workflow-section";
@@ -30,6 +34,9 @@ export function SettingsPage({ projectId }: { projectId: string }) {
           <h1 className="text-2xl font-semibold break-words">
             {t("settings.project.title", { name: project.data.name })}
           </h1>
+          {project.data.status === "removed" && (
+            <RemovedProjectBanner project={project.data} />
+          )}
           <ReposSection project={project.data} />
           <ConfigSection project={project.data} />
           <WorkflowSection project={project.data} />
@@ -43,6 +50,9 @@ export function SettingsPage({ projectId }: { projectId: string }) {
           <SecretsSection projectId={project.data.id} />
           <AuthorshipSection projectId={project.data.id} />
           <DiagnosticsSection projectId={project.data.id} />
+          {project.data.status === "active" && (
+            <RemoveProjectSection project={project.data} />
+          )}
         </>
       ) : missing ? (
         <Card role="alert" className="space-y-3 p-4">

@@ -137,6 +137,8 @@ fn rejection_status(r: &Rejection) -> StatusCode {
         | R::ArchitectConversationsFull { .. }
         | R::RuleDuplicate { .. }
         | R::ProjectExists { .. }
+        | R::ProjectHasActiveTasks { .. }
+        | R::ProjectRemoved
         | R::ProjectRepoInUse { .. }
         | R::SpecSlugConflict { .. }
         | R::QuickSpecNotApproved { .. }

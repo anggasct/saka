@@ -110,7 +110,7 @@ fn the_session_migration_keeps_drafts_and_accepts_the_awaiting_state_only_for_se
     assert_eq!(
         store.migration().applied,
         vec![
-            36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52
+            36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53
         ]
     );
     drop(store);

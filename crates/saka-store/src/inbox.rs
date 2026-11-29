@@ -136,7 +136,7 @@ pub fn list(conn: &Connection, filter: &InboxFilter, page: &Page) -> Result<Vec<
         if filter.closed {
             "i.state IN ('resolved', 'dismissed')"
         } else {
-            "i.state = 'open'"
+            "i.state = 'open' AND p.removed_at IS NULL"
         }
         .to_string(),
     );
@@ -177,8 +177,13 @@ pub fn list(conn: &Connection, filter: &InboxFilter, page: &Page) -> Result<Vec<
 
 pub fn summary(conn: &Connection, day_start: Timestamp) -> Result<InboxSummary> {
     let mut by_kind: BTreeMap<InboxKind, i64> = InboxKind::ALL.iter().map(|k| (*k, 0)).collect();
-    let mut stmt =
-        conn.prepare("SELECT kind, COUNT(*) FROM inbox_item WHERE state = 'open' GROUP BY kind")?;
+    let mut stmt = conn.prepare(
+        "SELECT i.kind, COUNT(*)
+         FROM inbox_item i
+         JOIN project p ON p.id = i.project_id
+         WHERE i.state = 'open' AND p.removed_at IS NULL
+         GROUP BY i.kind",
+    )?;
     let mut rows = stmt.query([])?;
     let mut open = 0;
     while let Some(row) = rows.next()? {
@@ -190,7 +195,9 @@ pub fn summary(conn: &Connection, day_start: Timestamp) -> Result<InboxSummary> 
         }
     }
     let running = conn.query_row(
-        "SELECT COUNT(*) FROM work_item WHERE state = 'in_stage'",
+        "SELECT COUNT(*) FROM work_item w
+         JOIN project p ON p.id = w.project_id
+         WHERE w.state = 'in_stage' AND p.removed_at IS NULL",
         [],
         |r| r.get(0),
     )?;
@@ -205,6 +212,18 @@ pub fn summary(conn: &Connection, day_start: Timestamp) -> Result<InboxSummary> 
         running,
         merged_today,
     })
+}
+
+pub fn open_of_project(conn: &Connection, project: ProjectId) -> Result<Vec<InboxItem>> {
+    let mut stmt = conn.prepare(&format!(
+        "{SELECT} WHERE i.project_id = ?1 AND i.state = 'open' ORDER BY i.opened_at, i.id"
+    ))?;
+    let mut rows = stmt.query([project.0.to_string()])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(item_row(row)?);
+    }
+    Ok(out)
 }
 
 pub(crate) fn dismiss(tx: &Transaction<'_>, d: &InboxDismissal, now: Timestamp) -> Result<()> {

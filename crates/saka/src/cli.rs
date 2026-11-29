@@ -423,19 +423,47 @@ impl Client {
         }
     }
 
-    pub async fn project_list(&self) -> ExitCode {
-        match self.get("/api/v1/projects?limit=200").await {
+    pub async fn project_list(&self, all: bool) -> ExitCode {
+        let path = if all {
+            "/api/v1/projects?limit=200&include_removed=true"
+        } else {
+            "/api/v1/projects?limit=200"
+        };
+        match self.get(path).await {
             Ok(a) => self.finish(&a, |b| {
                 lines(b, |p| {
-                    format!(
+                    let base = format!(
                         "{}  {}  {}/{}",
                         text(&p["id"]),
                         text(&p["name"]),
                         text(&p["workspace"]["full_name"]),
                         text(&p["workspace"]["project_path"])
-                    )
+                    );
+                    if p["status"] == "removed" {
+                        format!("{base}  removed")
+                    } else {
+                        base
+                    }
                 })
             }),
+            Err(code) => code,
+        }
+    }
+
+    pub async fn project_remove(
+        &self,
+        project: &str,
+        reason: &str,
+        cancel_tasks: bool,
+    ) -> ExitCode {
+        let id = match self.project_id(project).await {
+            Ok(id) => id,
+            Err(code) => return code,
+        };
+        let path = format!("/api/v1/projects/{id}/actions/remove");
+        let body = json!({ "reason": reason, "cancel_tasks": cancel_tasks });
+        match self.post(&path, &body, None).await {
+            Ok(a) => self.finish(&a, |b| format!("project {} removed", text(&b["name"]))),
             Err(code) => code,
         }
     }
@@ -983,7 +1011,20 @@ impl Client {
         if !a.ok() {
             return Err(fail(&a));
         }
-        a.body["items"]
+        if let Some(id) = a.body["items"]
+            .as_array()
+            .and_then(|items| items.iter().find(|p| p["name"] == project))
+            .and_then(|p| p["id"].as_str())
+        {
+            return Ok(id.to_string());
+        }
+        let all = self
+            .get("/api/v1/projects?limit=200&include_removed=true")
+            .await?;
+        if !all.ok() {
+            return Err(fail(&all));
+        }
+        all.body["items"]
             .as_array()
             .and_then(|items| items.iter().find(|p| p["name"] == project))
             .and_then(|p| p["id"].as_str())
