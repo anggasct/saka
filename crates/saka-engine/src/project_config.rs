@@ -14,7 +14,7 @@ use toml::de::{DeTable, DeValue};
 mod verify;
 mod workflow;
 
-pub use workflow::{KindLines, kind_issue};
+pub use workflow::{KindLines, kind_issue, validate_tracker_capabilities};
 
 use crate::register::{branch_ok, parse_repo_url};
 

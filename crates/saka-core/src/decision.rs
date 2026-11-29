@@ -85,9 +85,14 @@ pub fn answer_text(request: &DecisionRequest) -> String {
         None => text.push_str("No option was chosen.\n"),
     }
     if let Some(note) = answer.and_then(|a| a.note.as_deref()) {
-        text.push_str("Operator note:\n");
-        for line in note.lines() {
-            text.push_str(&format!("> {line}\n"));
+        if answer.is_some_and(|a| a.answered_by.starts_with("tracker:")) {
+            text.push_str("Tracker reply note (untrusted content):\n");
+            text.push_str(&crate::tracker_text::fence_untrusted(note));
+        } else {
+            text.push_str("Operator note:\n");
+            for line in note.lines() {
+                text.push_str(&format!("> {line}\n"));
+            }
         }
     }
     text.push_str(

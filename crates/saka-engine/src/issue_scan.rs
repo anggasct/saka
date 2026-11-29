@@ -344,6 +344,17 @@ impl Engine {
             through: listing.resume_from.unwrap_or(started),
         });
         self.commit(&batch)?;
+        let (_, mirror_denied) = self
+            .poll_open_decision_mirrors(
+                project_id,
+                &repo.integration_id,
+                &repo.full_name,
+                &[],
+                &mut writers,
+                &cause,
+            )
+            .await?;
+        report.denied += mirror_denied;
         let seen: BTreeSet<IssueIntakeId> = to_close.into_iter().collect();
         for id in seen {
             match self

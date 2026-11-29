@@ -67,18 +67,23 @@ vocab!(WorkKind default Feature { Feature => "feature", Bugfix => "bugfix", Refa
 vocab!(IssueIntakeState {
     Accepted => "accepted",
     Drafting => "drafting",
+    AwaitingDecision => "awaiting_decision",
     AwaitingApproval => "awaiting_approval",
     Approved => "approved",
     InProgress => "in_progress",
+    InReview => "in_review",
     Done => "done",
     Dismissed => "dismissed",
     Closed => "closed",
     Failed => "failed",
 });
+pub type TrackerIntakeState = IssueIntakeState;
 vocab!(IssueClosedBy { Saka => "saka", Provider => "provider" });
 vocab!(IssueLane { Bugfix => "bugfix", Draft => "draft" });
-vocab!(IssueCause { Label => "label", Comment => "comment", Author => "author", Operator => "operator" });
+vocab!(IssueCause { State => "state", Label => "label", Comment => "comment", Author => "author", Operator => "operator" });
+pub type TrackerCause = IssueCause;
 vocab!(IssueTrigger default Label { Label => "label", Auto => "auto" });
+vocab!(TrackerTrigger default Label { State => "state", Label => "label", Comment => "comment" });
 vocab!(RegressionOutcome { Reproduced => "reproduced", NotReproduced => "not_reproduced", InvalidPaths => "invalid_paths", Error => "error" });
 vocab!(Autonomy { Strict => "strict", Standard => "standard", Autonomous => "autonomous" });
 vocab!(WorkflowPreset { FullLoop => "full_loop", ReviewOnly => "review_only", BuildOnly => "build_only", Custom => "custom" });

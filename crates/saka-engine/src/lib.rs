@@ -41,6 +41,8 @@ mod summary;
 mod text;
 mod timeline;
 pub mod toolchain;
+mod tracker_intake;
+mod tracker_scan;
 pub mod versions;
 mod views;
 pub mod webhooks;
@@ -103,12 +105,21 @@ pub use saka_store::list::{
 };
 pub use saka_store::read::{RunOf, TimelineCursor, TimelinePage};
 pub use secrets::SecretInfo;
+pub use tracker_scan::TrackerScanReport;
 pub use views::{
     AccountView, ActiveSessionView, BudgetView, DecisionView, DependencyView, Paged,
     PermissionView, ProjectView, RevisionInfo, RevisionRef, ScopeWarning, SessionView, SpecView,
     StepItem, TaskDetail, TaskView, UsageView,
 };
 pub use worker::{JobReport, JobResult};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackerIntegration {
+    pub id: String,
+    pub provider: String,
+    pub allowed_actors: Vec<String>,
+    pub poll_interval_ms: i64,
+}
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -117,6 +128,7 @@ pub struct EngineConfig {
     pub policy: Policy,
     pub worker_id: String,
     pub integrations: Vec<Integration>,
+    pub trackers: Vec<TrackerIntegration>,
     pub env: EnvConfig,
     pub git_identity: GitIdentity,
     pub draft: saka_core::draft::DraftConfig,
@@ -413,6 +425,7 @@ impl Engine {
         let verification = metrics::dod_verification(&events, &after);
         let docs_number = after.docs_change.as_ref().map(|c| c.number);
         if !events.is_empty() {
+            self.sync_tracker_for_task_events(&mut batch, &after, &events, cause)?;
             batch.tasks.push(after);
         }
         batch.tasks.extend(origin_after);

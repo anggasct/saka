@@ -123,7 +123,11 @@ impl Engine {
         for (project, job) in self.issue_scan_jobs(now)? {
             self.push_job(&mut jobs, job, Some(project), &cause);
         }
+        for (project, job) in self.tracker_scan_jobs(now)? {
+            self.push_job(&mut jobs, job, Some(project), &cause);
+        }
         report.decisions += self.reconcile_issue_intakes(&cause)?;
+        report.decisions += self.reconcile_tracker_intakes(&cause)?;
         report.decisions += self.reconcile_incidents(&cause)?;
         self.reconcile_user_links(now, &cause, &mut jobs)?;
         for job in self.monitor_sessions(snapshot.tasks.iter().filter_map(Task::live_session)) {

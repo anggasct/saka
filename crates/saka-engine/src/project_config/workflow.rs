@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
 
 use saka_core::scope::{PathScope, ScopeIssue};
-use saka_core::vocab::{IssueTrigger, Stage, Trigger, WorkKind, WorkflowPreset};
+use saka_core::vocab::{
+    IssueTrigger, Stage, TrackerIntakeState, TrackerTrigger, Trigger, WorkKind, WorkflowPreset,
+};
 use saka_core::workflow::{
     ChangeEntry, IssueBugfix, IssueEntry, KindIssue, KindOverride, KindRefusal, MAX_CI_RERUNS,
     MAX_FILTER_ENTRIES, MAX_FIX_ROUNDS, MAX_ISSUE_COMMANDS, MAX_ISSUE_LABEL_CHARS,
-    MAX_ISSUE_LABELS, MAX_ISSUE_MAX_OPEN, MAX_TEST_PATHS, Workflow, WorkflowPolicy, filter_text_ok,
+    MAX_ISSUE_LABELS, MAX_ISSUE_MAX_OPEN, MAX_TEST_PATHS, SYNCABLE_TRACKER_STATES, TrackerEntry,
+    Workflow, WorkflowPolicy, filter_text_ok,
 };
+use saka_ports::TrackerCapabilities;
 use saka_spec::{QuickSpec, check_quick};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
@@ -20,11 +24,29 @@ const KEYS: &[&str] = &[
     "spec",
     "change_request",
     "issue",
+    "tracker",
     "stages",
     "fix_rounds",
     "ci_reruns",
     "kinds",
 ];
+const TRACKER_KEYS: &[&str] = &[
+    "integration_id",
+    "container_id",
+    "trigger",
+    "trigger_state",
+    "trigger_label",
+    "labels",
+    "exclude_labels",
+    "kind_labels",
+    "default_kind",
+    "include_confidential",
+    "max_open",
+    "bugfix",
+    "state_map",
+    "allowed_actors",
+];
+const MAX_ALLOWED_ACTORS: usize = 64;
 const ISSUE_KEYS: &[&str] = &[
     "trigger",
     "trigger_label",
@@ -395,6 +417,270 @@ fn issue_entry(c: &mut Collector<'_>, table: &DeTable<'_>) -> IssueEntry {
     entry
 }
 
+fn tracker_text_ok(text: &str, max_len: usize) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty() && trimmed.len() <= max_len && !text.chars().any(char::is_control)
+}
+
+fn tracker_kind_labels(
+    c: &mut Collector<'_>,
+    value: &Spanned<DeValue<'_>>,
+) -> Option<BTreeMap<String, WorkKind>> {
+    let field = "workflow.tracker.kind_labels";
+    let Some(table) = value.get_ref().as_table() else {
+        c.push("field_invalid", field, Some(value.span().start));
+        return None;
+    };
+    if table.len() > MAX_ISSUE_LABELS {
+        c.push("field_invalid", field, Some(value.span().start));
+        return None;
+    }
+    let mut out = BTreeMap::new();
+    let mut valid = true;
+    for (key, v) in table {
+        let target = format!("{field}.{}", key.get_ref());
+        if !issue_label(key.get_ref()) {
+            c.push("field_invalid", &target, Some(key.span().start));
+            valid = false;
+            continue;
+        }
+        match issue_kind(c, v, &target) {
+            Some(kind) => {
+                out.insert(key.get_ref().to_lowercase(), kind);
+            }
+            None => valid = false,
+        }
+    }
+    valid.then_some(out)
+}
+
+fn tracker_state_map(
+    c: &mut Collector<'_>,
+    value: &Spanned<DeValue<'_>>,
+) -> Option<BTreeMap<TrackerIntakeState, String>> {
+    let field = "workflow.tracker.state_map";
+    let Some(table) = value.get_ref().as_table() else {
+        c.push("field_invalid", field, Some(value.span().start));
+        return None;
+    };
+    let mut out = BTreeMap::new();
+    let mut valid = true;
+    for (key, v) in table {
+        let target = format!("{field}.{}", key.get_ref());
+        let parsed = key
+            .get_ref()
+            .parse::<TrackerIntakeState>()
+            .ok()
+            .filter(|s| SYNCABLE_TRACKER_STATES.contains(s));
+        let Some(state) = parsed else {
+            c.push("field_invalid", &target, Some(key.span().start));
+            valid = false;
+            continue;
+        };
+        match v.get_ref().as_str().filter(|s| tracker_text_ok(s, 128)) {
+            Some(name) => {
+                out.insert(state, name.trim().to_string());
+            }
+            None => {
+                c.push("field_invalid", &target, Some(v.span().start));
+                valid = false;
+            }
+        }
+    }
+    valid.then_some(out)
+}
+
+fn tracker_allowed_actors(
+    c: &mut Collector<'_>,
+    value: &Spanned<DeValue<'_>>,
+) -> Option<Vec<String>> {
+    let field = "workflow.tracker.allowed_actors";
+    let Some(items) = value.get_ref().as_array() else {
+        c.push("field_invalid", field, Some(value.span().start));
+        return None;
+    };
+    if items.len() > MAX_ALLOWED_ACTORS {
+        c.push("field_invalid", field, Some(value.span().start));
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut valid = true;
+    for (j, item) in items.iter().enumerate() {
+        match item.get_ref().as_str().filter(|s| tracker_text_ok(s, 128)) {
+            Some(actor) => out.push(actor.trim().to_string()),
+            None => {
+                c.push(
+                    "field_invalid",
+                    &format!("{field}[{j}]"),
+                    Some(item.span().start),
+                );
+                valid = false;
+            }
+        }
+    }
+    valid.then_some(out)
+}
+
+fn tracker_entry(c: &mut Collector<'_>, table: &DeTable<'_>, at: usize) -> TrackerEntry {
+    c.unknown(table, "workflow.tracker.", TRACKER_KEYS);
+    let integration_id = match get(table, "integration_id") {
+        Some(v) => match v.get_ref().as_str().filter(|s| tracker_text_ok(s, 32)) {
+            Some(id) => id.trim().to_string(),
+            None => {
+                c.push(
+                    "field_invalid",
+                    "workflow.tracker.integration_id",
+                    Some(v.span().start),
+                );
+                String::new()
+            }
+        },
+        None => {
+            c.push("field_missing", "workflow.tracker.integration_id", Some(at));
+            String::new()
+        }
+    };
+    let container_id = match get(table, "container_id") {
+        Some(v) => match v.get_ref().as_str().filter(|s| tracker_text_ok(s, 255)) {
+            Some(id) => id.trim().to_string(),
+            None => {
+                c.push(
+                    "field_invalid",
+                    "workflow.tracker.container_id",
+                    Some(v.span().start),
+                );
+                String::new()
+            }
+        },
+        None => {
+            c.push("field_missing", "workflow.tracker.container_id", Some(at));
+            String::new()
+        }
+    };
+    let mut entry = TrackerEntry::with_defaults(integration_id, container_id);
+    if let Some(v) = get(table, "trigger") {
+        match v
+            .get_ref()
+            .as_str()
+            .and_then(|s| s.parse::<TrackerTrigger>().ok())
+        {
+            Some(t) => entry.trigger = t,
+            None => c.push(
+                "field_invalid",
+                "workflow.tracker.trigger",
+                Some(v.span().start),
+            ),
+        }
+    }
+    if let Some(v) = get(table, "trigger_state") {
+        match v.get_ref().as_str().filter(|s| tracker_text_ok(s, 128)) {
+            Some(state) => entry.trigger_state = Some(state.trim().to_string()),
+            None => c.push(
+                "field_invalid",
+                "workflow.tracker.trigger_state",
+                Some(v.span().start),
+            ),
+        }
+    }
+    if entry.trigger == TrackerTrigger::State && entry.trigger_state.is_none() {
+        c.push("field_missing", "workflow.tracker.trigger_state", Some(at));
+    }
+    if let Some(v) = get(table, "trigger_label") {
+        match v.get_ref().as_str().filter(|s| issue_label(s)) {
+            Some(label) => entry.trigger_label = label.to_string(),
+            None => c.push(
+                "field_invalid",
+                "workflow.tracker.trigger_label",
+                Some(v.span().start),
+            ),
+        }
+    }
+    for (key, target) in [
+        ("labels", &mut entry.labels),
+        ("exclude_labels", &mut entry.exclude_labels),
+    ] {
+        if let Some(v) = get(table, key)
+            && let Some(items) = issue_labels(c, v, &format!("workflow.tracker.{key}"))
+        {
+            *target = items;
+        }
+    }
+    if let Some(v) = get(table, "kind_labels")
+        && let Some(labels) = tracker_kind_labels(c, v)
+    {
+        entry.kind_labels = labels;
+    }
+    if let Some(v) = get(table, "default_kind")
+        && let Some(kind) = issue_kind(c, v, "workflow.tracker.default_kind")
+    {
+        entry.default_kind = kind;
+    }
+    if let Some(v) = get(table, "include_confidential")
+        && let Some(b) = flag(c, v, "workflow.tracker.include_confidential")
+    {
+        entry.include_confidential = b;
+    }
+    if let Some(v) = get(table, "max_open") {
+        let parsed = v
+            .get_ref()
+            .as_integer()
+            .and_then(|n| u32::try_from(n.as_str().parse::<i64>().ok()?).ok())
+            .filter(|n| (1..=MAX_ISSUE_MAX_OPEN).contains(n));
+        match parsed {
+            Some(n) => entry.max_open = n,
+            None => c.push(
+                "field_invalid",
+                "workflow.tracker.max_open",
+                Some(v.span().start),
+            ),
+        }
+    }
+    if let Some(v) = get(table, "bugfix") {
+        entry.bugfix = issue_bugfix(c, v);
+    }
+    if let Some(v) = get(table, "state_map")
+        && let Some(map) = tracker_state_map(c, v)
+    {
+        entry.state_map = map;
+    }
+    if let Some(v) = get(table, "allowed_actors")
+        && let Some(actors) = tracker_allowed_actors(c, v)
+    {
+        entry.allowed_actors = actors;
+    }
+    entry
+}
+
+pub fn validate_tracker_capabilities(
+    entry: &TrackerEntry,
+    capabilities: Option<TrackerCapabilities>,
+) -> Vec<super::Issue> {
+    let mut issues = Vec::new();
+    let Some(caps) = capabilities else {
+        issues.push(super::Issue {
+            code: "tracker_integration_unknown",
+            field: Some("workflow.tracker.integration_id".into()),
+            line: None,
+        });
+        return issues;
+    };
+    if entry.trigger == TrackerTrigger::State && !caps.state_trigger {
+        issues.push(super::Issue {
+            code: "tracker_capability_unsupported",
+            field: Some("workflow.tracker.trigger".into()),
+            line: None,
+        });
+    }
+    if !entry.state_map.is_empty() && !caps.state_sync {
+        issues.push(super::Issue {
+            code: "tracker_capability_unsupported",
+            field: Some("workflow.tracker.state_map".into()),
+            line: None,
+        });
+    }
+    issues
+}
+
 fn preset_stage_allowed(preset: WorkflowPreset, stage: Stage) -> bool {
     match preset {
         WorkflowPreset::FullLoop => matches!(stage, Stage::Review | Stage::Fix | Stage::Merge),
@@ -679,6 +965,17 @@ pub(super) fn parse(c: &mut Collector<'_>, doc: &DeTable<'_>) -> (Workflow, Kind
                 Some(v.span().start),
             ),
             Some(t) => workflow.issue = Some(issue_entry(c, t)),
+        }
+    }
+    if let Some(v) = get(table, "tracker") {
+        match v.get_ref().as_table() {
+            None => c.push("field_invalid", "workflow.tracker", Some(v.span().start)),
+            Some(_) if !workflow.spec => c.push(
+                "workflow_entry_not_allowed",
+                "workflow.tracker",
+                Some(v.span().start),
+            ),
+            Some(t) => workflow.tracker = Some(tracker_entry(c, t, v.span().start)),
         }
     }
     if let Some(v) = get(table, "stages") {
@@ -1410,5 +1707,67 @@ regression = ["cargo test --locked bug"]
         let multiline =
             issues("[workflow.issue.bugfix]\ndone_when = [\"a\\nb\"]\nregression = [\"b\"]\n");
         assert_eq!(multiline[0].1, "workflow.issue.bugfix.done_when[0]");
+    }
+
+    #[test]
+    fn tracker_workflow_parses_state_trigger_and_state_map() {
+        let w = config(
+            r#"[workflow.tracker]
+integration_id = "plane"
+container_id = "proj-uuid-1"
+trigger = "state"
+trigger_state = "Ready for Spec"
+allowed_actors = ["user-1", "user-2"]
+
+[workflow.tracker.state_map]
+drafting = "Spec Drafting"
+awaiting_decision = "Needs Input"
+awaiting_approval = "Ready for Approval"
+in_progress = "In Progress"
+in_review = "In Review"
+done = "Done"
+dismissed = "Cancelled"
+"#,
+        )
+        .unwrap();
+        let entry = w.tracker.unwrap();
+        assert_eq!(entry.integration_id, "plane");
+        assert_eq!(entry.container_id, "proj-uuid-1");
+        assert_eq!(entry.trigger, super::TrackerTrigger::State);
+        assert_eq!(entry.trigger_state.as_deref(), Some("Ready for Spec"));
+        assert_eq!(entry.allowed_actors, ["user-1", "user-2"]);
+        assert_eq!(
+            entry.mapped_state(super::TrackerIntakeState::InReview),
+            Some("In Review")
+        );
+    }
+
+    #[test]
+    fn tracker_capability_check_rejects_state_trigger_when_unsupported() {
+        let w = config(
+            r#"[workflow.tracker]
+integration_id = "github"
+container_id = "acme/app"
+trigger = "state"
+trigger_state = "Ready for Spec"
+"#,
+        )
+        .unwrap();
+        let entry = w.tracker.unwrap();
+        let gh_caps = saka_ports::TrackerCapabilities {
+            state_trigger: false,
+            state_sync: false,
+            external_links: false,
+            decision_replies: true,
+            webhooks: true,
+            confidential_items: false,
+        };
+        let found = super::validate_tracker_capabilities(&entry, Some(gh_caps));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, "tracker_capability_unsupported");
+        assert_eq!(found[0].field.as_deref(), Some("workflow.tracker.trigger"));
+
+        let missing = super::validate_tracker_capabilities(&entry, None);
+        assert_eq!(missing[0].code, "tracker_integration_unknown");
     }
 }

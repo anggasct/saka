@@ -1062,6 +1062,45 @@ async fn run(
         scm_adapters.insert(id.clone(), scm);
         tracker_adapters.insert(id, tracker);
     }
+    let mut trackers = Vec::new();
+    for t in &cfg.tracker {
+        let secret = webhooks
+            .secrets
+            .remove(&t.id)
+            .map(|bytes| SecretText::new(String::from_utf8_lossy(&bytes).into_owned()));
+        let adapter: Arc<dyn WorkTracker> = match t.provider.as_str() {
+            "plane" => {
+                let plane_cfg = saka_intake::PlaneConfig {
+                    api_url: t.api_url.clone(),
+                    web_url: t.web_url.clone(),
+                    workspace_slug: t.workspace_slug.clone().unwrap_or_default(),
+                    token_file: config::expand(&t.token_file),
+                    webhook_secret: secret,
+                };
+                match saka_intake::Plane::new(plane_cfg, clock.clone()) {
+                    Ok(plane) => Arc::new(plane),
+                    Err(e) => {
+                        tracing::error!(code = %e.code, id = %t.id, "tracker integration refused");
+                        stop_http(&stop, http).await;
+                        return ExitCode::from(EXIT_REFUSED);
+                    }
+                }
+            }
+            other => {
+                tracing::error!(provider = other, id = %t.id, "tracker integration refused");
+                stop_http(&stop, http).await;
+                return ExitCode::from(EXIT_REFUSED);
+            }
+        };
+        tracker_adapters.insert(t.id.clone(), adapter);
+        trackers.push(saka_engine::TrackerIntegration {
+            id: t.id.clone(),
+            provider: t.provider.clone(),
+            allowed_actors: t.allowed_actors.clone(),
+            poll_interval_ms: i64::try_from(t.poll_interval_secs.saturating_mul(1000))
+                .unwrap_or(15_000),
+        });
+    }
     let scm = ScmRouter(scm_adapters);
     let tracker = TrackerRouter(tracker_adapters);
     if let Some((code, integration)) = capability_refusal(cfg, |id| scm.capabilities(id)) {
@@ -1181,6 +1220,7 @@ async fn run(
             policy,
             worker_id: format!("serve-{}", std::process::id()),
             integrations,
+            trackers,
             env: env_cfg,
             git_identity: saka_identity(cfg),
             draft: draft_config(cfg),

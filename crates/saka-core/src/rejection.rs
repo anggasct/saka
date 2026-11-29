@@ -250,6 +250,13 @@ pub enum Rejection {
     IntakeNotFailed,
     #[error("the intake has no retries left")]
     IntakeRetriesExhausted,
+    #[error("tracker integration does not support {capability}")]
+    TrackerCapabilityUnsupported {
+        integration_id: String,
+        capability: String,
+    },
+    #[error("tracker integration is not configured")]
+    TrackerIntegrationUnknown { integration_id: String },
     #[error("invalid {field}: {code}")]
     Invalid {
         field: &'static str,
@@ -324,6 +331,8 @@ impl Rejection {
             Rejection::IntakeClosed { .. } => "intake_closed",
             Rejection::IntakeNotFailed => "intake_not_failed",
             Rejection::IntakeRetriesExhausted => "intake_retries_exhausted",
+            Rejection::TrackerCapabilityUnsupported { .. } => "tracker_capability_unsupported",
+            Rejection::TrackerIntegrationUnknown { .. } => "tracker_integration_unknown",
             Rejection::DeviceFlowUnconfigured { .. } => "device_flow_unconfigured",
             Rejection::UserAuthorshipUnsupported { .. } => "user_authorship_unsupported",
             Rejection::UserLinkInUse { .. } => "user_link_in_use",
@@ -459,6 +468,13 @@ impl Rejection {
             Rejection::InboxItemClosed { state } => json!({ "state": state }),
             Rejection::IntakeClosed { state } => json!({ "state": state }),
             Rejection::IntakeActive { intake_id } => json!({ "intake_id": intake_id }),
+            Rejection::TrackerCapabilityUnsupported {
+                integration_id,
+                capability,
+            } => json!({ "integration_id": integration_id, "capability": capability }),
+            Rejection::TrackerIntegrationUnknown { integration_id } => {
+                json!({ "integration_id": integration_id })
+            }
             Rejection::HookNotConfigured { hook } => json!({ "hook": hook }),
             Rejection::HookRunGated { work_item_id } => json!({ "work_item_id": work_item_id }),
             Rejection::RuleDuplicate { rule_id } => json!({ "rule_id": rule_id }),

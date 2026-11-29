@@ -367,6 +367,8 @@ impl Engine {
             .map_err(|issues| config_invalid(&issues))?;
         self.checked_kinds(&config)
             .map_err(|issues| config_invalid(&issues))?;
+        self.checked_tracker(&config)
+            .map_err(|issues| config_invalid(&issues))?;
         let workspace = WorkspaceRepo {
             repo: &repo,
             host: &host,

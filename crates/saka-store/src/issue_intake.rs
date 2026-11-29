@@ -56,7 +56,7 @@ pub fn issue_intakes(
     states: &[String],
     page: &Page,
 ) -> Result<Vec<(IssueIntake, Key)>> {
-    let mut sql = format!("{SELECT} WHERE project_id = ?1");
+    let mut sql = format!("{SELECT} WHERE project_id = ?1 AND repo_id IS NOT NULL");
     let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(project_id.to_string())];
     if !states.is_empty() {
         binds.push(Box::new(
@@ -178,7 +178,9 @@ pub fn live_issue_intake(
 pub fn issue_intake_of_spec(conn: &Connection, spec_id: SpecId) -> Result<Option<IssueIntake>> {
     one(
         conn,
-        &format!("{SELECT} WHERE spec_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1"),
+        &format!(
+            "{SELECT} WHERE spec_id = ?1 AND repo_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1"
+        ),
         &[&spec_id.to_string()],
         intake,
     )
@@ -214,7 +216,7 @@ pub fn live_intakes_of_repo(
 
 pub fn live_issue_intakes(conn: &Connection) -> Result<Vec<IssueIntake>> {
     let mut stmt = conn.prepare(&format!(
-        "{SELECT} WHERE state NOT IN ('dismissed', 'closed', 'done')
+        "{SELECT} WHERE repo_id IS NOT NULL AND state NOT IN ('dismissed', 'closed', 'done')
            AND project_id IN (SELECT id FROM project WHERE removed_at IS NULL)
          ORDER BY created_at, id"
     ))?;
@@ -282,7 +284,9 @@ pub fn issue_intake_of_draft(
 ) -> Result<Option<IssueIntake>> {
     one(
         conn,
-        &format!("{SELECT} WHERE draft_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1"),
+        &format!(
+            "{SELECT} WHERE draft_id = ?1 AND repo_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1"
+        ),
         &[&draft_id.to_string()],
         intake,
     )

@@ -38,6 +38,8 @@ pub struct Config {
     #[serde(default)]
     pub scm: Vec<ScmEntry>,
     #[serde(default)]
+    pub tracker: Vec<TrackerEntry>,
+    #[serde(default)]
     pub agent: Agent,
     #[serde(default)]
     pub budget: BudgetConfig,
@@ -425,6 +427,49 @@ impl ScmEntry {
             .into_iter()
             .flatten()
     }
+}
+
+const RESERVED_INTEGRATION_IDS: &[&str] = &["tracker", "incident"];
+const MAX_TRACKER_ALLOWED_ACTORS: usize = 64;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrackerEntry {
+    pub id: String,
+    pub provider: String,
+    #[serde(default)]
+    pub api_url: String,
+    #[serde(default)]
+    pub web_url: String,
+    #[serde(default)]
+    pub workspace_slug: Option<String>,
+    pub token_file: String,
+    #[serde(default)]
+    pub webhook_secret_file: Option<String>,
+    #[serde(default = "fifteen")]
+    pub poll_interval_secs: u64,
+    #[serde(default)]
+    pub allowed_actors: Vec<String>,
+}
+
+impl TrackerEntry {
+    fn resolve_urls(&mut self) {
+        if self.provider == "plane" {
+            if self.web_url.is_empty() {
+                self.web_url = "https://app.plane.so".into();
+            }
+            if self.api_url.is_empty() {
+                self.api_url = format!("{}/api/v1", self.web_url.trim_end_matches('/'));
+            }
+        }
+    }
+}
+
+fn workspace_slug_ok(slug: &str) -> bool {
+    (1..=64).contains(&slug.len())
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 fn fifteen() -> u64 {
     15
@@ -815,6 +860,7 @@ impl Config {
             }
         })?;
         cfg.scm.iter_mut().for_each(ScmEntry::resolve_urls);
+        cfg.tracker.iter_mut().for_each(TrackerEntry::resolve_urls);
         cfg.validate()?;
         Ok(cfg)
     }
@@ -1021,11 +1067,12 @@ impl Config {
                 ));
             }
             if self.scm.iter().all(|s| s.webhook_secret_file.is_none())
+                && self.tracker.iter().all(|t| t.webhook_secret_file.is_none())
                 && self.incident.source.is_empty()
             {
                 return Err(err(
                     "config_invalid",
-                    "hooks needs at least one scm.webhook_secret_file or incident.source",
+                    "hooks needs at least one scm.webhook_secret_file, tracker.webhook_secret_file or incident.source",
                 ));
             }
         } else if !self.incident.source.is_empty() {
@@ -1069,10 +1116,13 @@ impl Config {
         }
         let mut ids = std::collections::BTreeSet::new();
         for s in &self.scm {
-            if !id_ok(&s.id, 32) || !ids.insert(s.id.clone()) {
+            if !id_ok(&s.id, 32)
+                || RESERVED_INTEGRATION_IDS.contains(&s.id.as_str())
+                || !ids.insert(s.id.clone())
+            {
                 return Err(err(
                     "config_invalid",
-                    format!("scm.id {:?} is invalid or repeated", s.id),
+                    format!("scm.id {:?} is invalid, reserved, or repeated", s.id),
                 ));
             }
             if !matches!(s.provider.as_str(), "github" | "gitlab") {
@@ -1107,6 +1157,55 @@ impl Config {
                 return Err(err(
                     "config_invalid",
                     "scm.client_id must be 1 to 64 characters of A-Z, a-z, 0-9, '.', '_' or '-'",
+                ));
+            }
+        }
+        for t in &self.tracker {
+            if !id_ok(&t.id, 32)
+                || RESERVED_INTEGRATION_IDS.contains(&t.id.as_str())
+                || !ids.insert(t.id.clone())
+            {
+                return Err(err(
+                    "config_invalid",
+                    format!("tracker.id {:?} is invalid, reserved, or repeated", t.id),
+                ));
+            }
+            if t.provider != "plane" {
+                return Err(err(
+                    "config_invalid",
+                    format!("tracker.provider {:?} is not supported", t.provider),
+                ));
+            }
+            if !t.workspace_slug.as_deref().is_some_and(workspace_slug_ok) {
+                return Err(err(
+                    "config_invalid",
+                    "tracker.workspace_slug is required and must be 1..=64 of [A-Za-z0-9_-]",
+                ));
+            }
+            if t.token_file.trim().is_empty() {
+                return Err(err("config_invalid", "tracker.token_file is required"));
+            }
+            if !(5..=300).contains(&t.poll_interval_secs) {
+                return Err(err(
+                    "config_invalid",
+                    "tracker.poll_interval_secs must be 5..=300",
+                ));
+            }
+            if !url_ok(&t.web_url) || !url_ok(&t.api_url) {
+                return Err(err(
+                    "config_invalid",
+                    "tracker.web_url and tracker.api_url must be https, or http on a loopback host",
+                ));
+            }
+            if t.allowed_actors.len() > MAX_TRACKER_ALLOWED_ACTORS
+                || t.allowed_actors.iter().any(|a| {
+                    let trimmed = a.trim();
+                    trimmed.is_empty() || trimmed.len() > 128 || a.chars().any(char::is_control)
+                })
+            {
+                return Err(err(
+                    "config_invalid",
+                    "tracker.allowed_actors must contain at most 64 non-empty actor identifiers",
                 ));
             }
         }
@@ -1360,10 +1459,16 @@ impl Config {
 
     pub fn webhook_secrets(&self) -> Result<Vec<(String, Vec<u8>)>, ConfigError> {
         let mut out = Vec::new();
-        for s in &self.scm {
-            let Some(file) = &s.webhook_secret_file else {
-                continue;
-            };
+        let pairs = self
+            .scm
+            .iter()
+            .filter_map(|s| s.webhook_secret_file.as_deref().map(|f| (s.id.as_str(), f)))
+            .chain(
+                self.tracker
+                    .iter()
+                    .filter_map(|t| t.webhook_secret_file.as_deref().map(|f| (t.id.as_str(), f))),
+            );
+        for (id, file) in pairs {
             let path = expand(file);
             check_private_file(&path)?;
             let mut bytes = std::fs::read(&path).map_err(|e| {
@@ -1382,7 +1487,7 @@ impl Config {
                     path.display().to_string(),
                 ));
             }
-            out.push((s.id.clone(), bytes));
+            out.push((id.to_string(), bytes));
         }
         Ok(out)
     }
@@ -1390,6 +1495,9 @@ impl Config {
     pub fn check_key_files(&self) -> Result<(), ConfigError> {
         for file in self.scm.iter().flat_map(ScmEntry::private_files) {
             check_private_file(&expand(file))?;
+        }
+        for t in &self.tracker {
+            check_private_file(&expand(&t.token_file))?;
         }
         for file in self.notify_token_files() {
             check_private_file(&expand(file))?;
@@ -2289,5 +2397,89 @@ mod tests {
             Config::parse("[autonomy]\nrepos = []\n").unwrap_err().code,
             "config_unknown_field"
         );
+    }
+
+    #[test]
+    fn tracker_config_enforces_ids_providers_hooks_and_private_files() {
+        let valid = r#"
+[hooks]
+listen = "127.0.0.1:7421"
+
+[[tracker]]
+id = "plane"
+provider = "plane"
+workspace_slug = "acme"
+token_file = "/tmp/plane-token"
+webhook_secret_file = "/tmp/plane-secret"
+allowed_actors = ["user-1"]
+"#;
+        let cfg = Config::parse(valid).unwrap();
+        assert_eq!(cfg.tracker.len(), 1);
+        assert_eq!(cfg.tracker[0].web_url, "https://app.plane.so");
+        assert_eq!(cfg.tracker[0].api_url, "https://app.plane.so/api/v1");
+
+        for reserved in ["tracker", "incident"] {
+            let err = Config::parse(&format!(
+                "[[tracker]]\nid = {reserved:?}\nprovider = \"plane\"\nworkspace_slug = \"acme\"\ntoken_file = \"/tmp/t\"\n"
+            ))
+            .unwrap_err();
+            assert_eq!(err.code, "config_invalid", "{reserved}");
+        }
+
+        let dup = r#"
+[[scm]]
+id = "shared"
+provider = "gitlab"
+token_file = "/tmp/gl"
+
+[[tracker]]
+id = "shared"
+provider = "plane"
+workspace_slug = "acme"
+token_file = "/tmp/pl"
+"#;
+        assert_eq!(Config::parse(dup).unwrap_err().code, "config_invalid");
+
+        let unknown_provider = r#"
+[[tracker]]
+id = "jira"
+provider = "jira"
+workspace_slug = "acme"
+token_file = "/tmp/j"
+"#;
+        assert_eq!(
+            Config::parse(unknown_provider).unwrap_err().code,
+            "config_invalid"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("token");
+        let secret = dir.path().join("secret");
+        std::fs::write(&token, "plane_api_key_123456\n").unwrap();
+        std::fs::write(&secret, "0123456789abcdef0123456789abcdef\n").unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let with_files = Config::parse(&format!(
+            "[hooks]\nlisten = \"127.0.0.1:7421\"\n[[tracker]]\nid = \"plane\"\nprovider = \"plane\"\nworkspace_slug = \"acme\"\ntoken_file = {:?}\nwebhook_secret_file = {:?}\n",
+            token.display().to_string(),
+            secret.display().to_string(),
+        ))
+        .unwrap();
+        assert_eq!(
+            with_files.check_key_files().unwrap_err().code,
+            "config_key_file_mode"
+        );
+
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            with_files.webhook_secrets().unwrap_err().code,
+            "config_key_file_mode"
+        );
+
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+        with_files.check_key_files().unwrap();
+        assert_eq!(with_files.webhook_secrets().unwrap().len(), 1);
     }
 }

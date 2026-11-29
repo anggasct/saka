@@ -17,6 +17,7 @@ mod jobs;
 pub mod list;
 mod migrate;
 pub mod read;
+pub mod tracker_intake;
 pub mod user_link;
 mod write;
 

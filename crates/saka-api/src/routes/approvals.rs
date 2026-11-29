@@ -219,7 +219,14 @@ pub async fn answer_decision(
         |cause, action| async move {
             let option = req.option.map(|o| u32::try_from(o).unwrap_or(u32::MAX));
             engine
-                .answer_decision_with(request, option, req.note, &cause, Some(&action))
+                .answer_decision_with(
+                    request,
+                    option,
+                    req.note,
+                    saka_engine::OPERATOR,
+                    &cause,
+                    Some(&action),
+                )
                 .map(|_| project)
                 .map_err(|e| (e, project))
         },

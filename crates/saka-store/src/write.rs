@@ -9,6 +9,7 @@ use saka_core::model::{
     WorkItemDependency,
 };
 use saka_core::time::Timestamp;
+use saka_core::tracker_intake::{TrackerDecisionMirror, TrackerIntake};
 use saka_core::vocab::GateSource;
 use serde_json::Value;
 use uuid::Uuid;
@@ -163,6 +164,8 @@ pub struct Batch {
     pub tasks: Vec<Task>,
     pub drafts: Vec<Draft>,
     pub issue_intakes: Vec<IssueIntake>,
+    pub tracker_intakes: Vec<TrackerIntake>,
+    pub tracker_decision_mirrors: Vec<TrackerDecisionMirror>,
     pub draft_rounds: Vec<LintRound>,
     pub draft_packets: Vec<(SpecDraftAttemptId, String)>,
     pub spec_dependencies: Vec<SpecDependency>,
@@ -407,6 +410,12 @@ pub(crate) fn write(
     }
     for i in &b.issue_intakes {
         issue_intake(tx, i)?;
+    }
+    for i in &b.tracker_intakes {
+        tracker_intake(tx, i)?;
+    }
+    for m in &b.tracker_decision_mirrors {
+        tracker_decision_mirror(tx, m)?;
     }
     for r in &b.draft_rounds {
         let project = b
@@ -950,6 +959,69 @@ fn issue_intake(tx: &Transaction<'_>, i: &IssueIntake) -> Result<()> {
             i.retries,
             i.created_at.0,
             i.updated_at.0,
+        ],
+    )?;
+    Ok(())
+}
+
+fn tracker_intake(tx: &Transaction<'_>, i: &TrackerIntake) -> Result<()> {
+    tx.execute(
+        "INSERT INTO tracker_intake (id, project_id, integration_id, provider, container_id, external_id,
+           display_key, repo_id, url, title, author, state, lane, kind, cause, actor, spec_id, draft_id,
+           synced_state, failure, retries, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+         ON CONFLICT (id) DO UPDATE SET state = excluded.state, spec_id = excluded.spec_id,
+           draft_id = excluded.draft_id, synced_state = excluded.synced_state,
+           failure = excluded.failure, retries = excluded.retries, updated_at = excluded.updated_at",
+        params![
+            i.id.to_string(),
+            i.project_id.to_string(),
+            i.integration_id,
+            i.provider,
+            i.container_id,
+            i.external_id,
+            i.display_key,
+            i.repo_id.map(|id| id.to_string()),
+            i.url,
+            i.title,
+            i.author,
+            i.state.as_str(),
+            i.lane.as_str(),
+            i.kind.as_str(),
+            i.cause.as_str(),
+            i.actor,
+            i.spec_id.map(|id| id.to_string()),
+            i.draft_id.map(|id| id.to_string()),
+            i.synced_state,
+            i.failure.as_ref().map(to_json).transpose()?,
+            i.retries,
+            i.created_at.0,
+            i.updated_at.0,
+        ],
+    )?;
+    Ok(())
+}
+
+fn tracker_decision_mirror(tx: &Transaction<'_>, m: &TrackerDecisionMirror) -> Result<()> {
+    tx.execute(
+        "INSERT INTO tracker_decision_mirror (decision_id, intake_id, token, posted_comment_id,
+           reply_signal_id, reply_actor, posted_at, answered_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT (decision_id) DO UPDATE SET
+           posted_comment_id = COALESCE(excluded.posted_comment_id, tracker_decision_mirror.posted_comment_id),
+           posted_at = COALESCE(excluded.posted_at, tracker_decision_mirror.posted_at),
+           reply_signal_id = COALESCE(excluded.reply_signal_id, tracker_decision_mirror.reply_signal_id),
+           reply_actor = COALESCE(excluded.reply_actor, tracker_decision_mirror.reply_actor),
+           answered_at = COALESCE(excluded.answered_at, tracker_decision_mirror.answered_at)",
+        params![
+            m.decision_id.to_string(),
+            m.intake_id.to_string(),
+            m.token,
+            m.posted_comment_id,
+            m.reply_signal_id,
+            m.reply_actor,
+            m.posted_at.map(|t| t.0),
+            m.answered_at.map(|t| t.0),
         ],
     )?;
     Ok(())

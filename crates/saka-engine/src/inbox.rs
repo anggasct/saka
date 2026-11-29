@@ -28,7 +28,8 @@ impl Engine {
             .map(Source::Task)
             .chain(batch.drafts.iter().map(Source::Draft))
             .chain(batch.specs.iter().map(Source::Spec))
-            .chain(batch.issue_intakes.iter().map(Source::Intake));
+            .chain(batch.issue_intakes.iter().map(Source::Intake))
+            .chain(batch.tracker_intakes.iter().map(Source::TrackerIntake));
         let deployments: Vec<(&saka_core::deploy::Deployment, bool)> = batch
             .deployments
             .iter()
