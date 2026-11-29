@@ -116,6 +116,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/auth/me": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations["auth_me"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/auth/pair": {
     parameters: {
       query?: never;
@@ -820,6 +836,38 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/projects/{project_id}/members": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations["list_project_members"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/projects/{project_id}/members/{user_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations["set_project_member"];
+    post?: never;
+    delete: operations["remove_project_member"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/projects/{project_id}/permission-rules": {
     parameters: {
       query?: never;
@@ -1412,6 +1460,86 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/users": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations["list_users"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/users/invites": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["create_invite"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/users/{user_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch: operations["update_user"];
+    trace?: never;
+  };
+  "/api/v1/users/{user_id}/actions/disable": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["disable_user"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/users/{user_id}/actions/enable": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["enable_user"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/work-items": {
     parameters: {
       query?: never;
@@ -1842,6 +1970,10 @@ export interface components {
       credentials: components["schemas"]["PasskeyCredential"][];
       devices: components["schemas"]["Device"][];
     };
+    AuthMe: {
+      projects: components["schemas"]["ProjectMembershipRef"][];
+      user: components["schemas"]["User"];
+    };
     /** @description Whether the server asks for credentials and who the caller is. */
     AuthStatus: {
       /** @description `operator:passkey:<id>` or `operator:device:<id>`; `null` when not authenticated. */
@@ -1990,6 +2122,14 @@ export interface components {
       origin: string;
       /** @description Path relative to the workspace repo root. */
       path: string;
+    };
+    CreateInviteBody: {
+      /** @description Display name, 1 to 80 characters. */
+      display_name: string;
+      /** @description Lowercase handle, 2 to 40 characters (`[a-z0-9][a-z0-9_-]*`). */
+      handle: string;
+      instance_role: components["schemas"]["InstanceRole"];
+      projects?: components["schemas"]["ProjectMembershipRef"][];
     };
     CreateSpecDraftBody: {
       /** @description Up to 16 distinct markdown docs the architect reads first (project folder for `new`/`revise`, any path in the workspace repo for `none`). */
@@ -2698,6 +2838,19 @@ export interface components {
       kind: string;
       work_item?: components["schemas"]["WorkItemRef"] | null;
     };
+    /** @enum {string} */
+    InstanceRole: "owner" | "member";
+    InviteCreated: {
+      /** @description Ten characters of Crockford base32, shown only on the first response. */
+      code?: string | null;
+      display_name: string;
+      expires_at: string;
+      handle: string;
+      /** Format: uuid */
+      id: string;
+      instance_role: components["schemas"]["InstanceRole"];
+      projects: components["schemas"]["ProjectMembershipRef"][];
+    };
     IssueBugfixCommands: {
       done_when: string[];
       regression: string[];
@@ -3340,7 +3493,7 @@ export interface components {
       name: string;
     };
     PasskeyRegisterStartBody: {
-      /** @description A `setup` or `passkey` pairing code. Not needed with a signed-in session. */
+      /** @description A `setup`, `passkey`, or `invite` code. Not needed with a signed-in session. */
       code?: string | null;
       /** @description A name for the passkey, 1 to 100 characters. */
       name: string;
@@ -3535,6 +3688,28 @@ export interface components {
       observed_at: string;
       params: unknown;
     };
+    ProjectMember: {
+      added_by: string;
+      created_at: string;
+      disabled_at?: string | null;
+      display_name: string;
+      handle: string;
+      instance_role: components["schemas"]["InstanceRole"];
+      /** Format: uuid */
+      project_id: string;
+      role: components["schemas"]["ProjectRole"];
+      updated_at: string;
+      /** Format: uuid */
+      user_id: string;
+    };
+    ProjectMemberList: {
+      items: components["schemas"]["ProjectMember"][];
+    };
+    ProjectMembershipRef: {
+      /** Format: uuid */
+      project_id: string;
+      role: components["schemas"]["ProjectRole"];
+    };
     /** @description Result of re-reading `saka.toml`. */
     ProjectReload: {
       /** @description `changed | unchanged` */
@@ -3560,6 +3735,8 @@ export interface components {
       repo_id: string;
       url: string;
     };
+    /** @enum {string} */
+    ProjectRole: "architect" | "developer" | "viewer";
     /** @description A stored user token, without its value. */
     ProjectUserToken: {
       /** @description `null` for a token without an expiry. */
@@ -3912,6 +4089,9 @@ export interface components {
        *     owner of the project's user token).
        */
       mode: string;
+    };
+    SetProjectMemberBody: {
+      role: components["schemas"]["ProjectRole"];
     };
     /** @description Body of `PUT /api/v1/projects/{project_id}/secrets/{name}`. The value is write-only: no response, event, or log carries it, and it cannot be read back. */
     SetSecretBody: {
@@ -4444,6 +4624,10 @@ export interface components {
       /** @description The tracker state name that starts an intake when `trigger = "state"`. */
       trigger_state?: string | null;
     };
+    UpdateUserBody: {
+      display_name?: string | null;
+      instance_role?: components["schemas"]["InstanceRole"] | null;
+    };
     UsageRecord: {
       /** @description `<cli>:<account name>` */
       account: string;
@@ -4467,6 +4651,16 @@ export interface components {
       status: string;
       /** Format: int32 */
       turn: number;
+    };
+    User: {
+      created_at: string;
+      disabled_at?: string | null;
+      display_name: string;
+      handle: string;
+      /** Format: uuid */
+      id: string;
+      instance_role: components["schemas"]["InstanceRole"];
+      updated_at: string;
     };
     /**
      * @description The SCM account linked to an integration, so that changes can be authored as its user.
@@ -4525,6 +4719,9 @@ export interface components {
       /** @description The code the user enters at `verification_uri`, for example `WDJB-MJHT`. */
       user_code: string;
       verification_uri: string;
+    };
+    UserList: {
+      items: components["schemas"]["User"][];
     };
     WaitingOn:
       | {
@@ -4966,6 +5163,33 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+      "4XX": {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  auth_me: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AuthMe"];
+        };
       };
       "4XX": {
         headers: {
@@ -6697,6 +6921,104 @@ export interface operations {
       };
     };
   };
+  list_project_members: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        project_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ProjectMemberList"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  set_project_member: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description 1 to 128 printable ASCII characters */
+        "Idempotency-Key": string;
+      };
+      path: {
+        project_id: string;
+        user_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SetProjectMemberBody"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ProjectMember"];
+        };
+      };
+      "4XX": {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  remove_project_member: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description 1 to 128 printable ASCII characters */
+        "Idempotency-Key": string;
+      };
+      path: {
+        project_id: string;
+        user_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Membership removed, or did not exist */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      "4XX": {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   list_permission_rules: {
     parameters: {
       query?: never;
@@ -8221,6 +8543,159 @@ export interface operations {
         };
       };
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  list_users: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["UserList"];
+        };
+      };
+    };
+  };
+  create_invite: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description 1 to 128 printable ASCII characters */
+        "Idempotency-Key": string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateInviteBody"];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InviteCreated"];
+        };
+      };
+      "4XX": {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  update_user: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description 1 to 128 printable ASCII characters */
+        "Idempotency-Key": string;
+      };
+      path: {
+        user_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateUserBody"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["User"];
+        };
+      };
+      "4XX": {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  disable_user: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description 1 to 128 printable ASCII characters */
+        "Idempotency-Key": string;
+      };
+      path: {
+        user_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["User"];
+        };
+      };
+      "4XX": {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  enable_user: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description 1 to 128 printable ASCII characters */
+        "Idempotency-Key": string;
+      };
+      path: {
+        user_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["User"];
+        };
+      };
+      "4XX": {
         headers: {
           [name: string]: unknown;
         };

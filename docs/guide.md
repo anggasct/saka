@@ -212,7 +212,27 @@ In the browser, open the `origin` address. With `[auth]` on and no passkey yet, 
 
 Saka is installable as an app (a PWA): choose Install or Add to Home Screen in the browser. A service worker keeps the app files and nothing else, never an API answer, so what you see is always fresh; offline, the app opens and says it is offline. `saka doctor` reports an `auth.config` check: a skip while `[auth]` is off (a default loopback install is healthy, so `saka doctor --strict` stays green), a failure when it is on and no passkey is registered yet, a pass otherwise.
 
-A pairing code is ten characters of Crockford base32 (`I`, `L`, `O` and `U` are never used; typing them as `1` or `0` works), is stored only as a hash, and works once. Five wrong guesses void every live code of the same kind. After ten failed attempts in a minute from the same address, the sign-in endpoints answer `429` with `Retry-After`; the address is the direct peer, so `X-Forwarded-For` is ignored. A token, a code, and a cookie are never written to logs, events, or error messages.
+A pairing code is ten characters of Crockford base32 (`I`, `L`, `O` and `U` are never used; typing them as `1` or `0` works), is stored only as a hash, and works once. Five wrong guesses void live setup, passkey, and token codes of the same kind; invite codes track failed attempts individually so wrong guesses do not void another teammate's invite. After ten failed attempts in a minute from the same address, the sign-in endpoints answer `429` with `Retry-After`; the address is the direct peer, so `X-Forwarded-For` is ignored. A token, a code, and a cookie are never written to logs, events, or error messages.
+
+### Users and roles
+
+Saka supports multiple users on one instance with two instance roles (`owner` and `member`) and per-project roles (`architect`, `developer`, and `viewer`):
+
+- `owner` manages instance settings, users, invite codes, project memberships, integrations, secrets, and all projects. At least one active `owner` must remain at all times.
+- `member` sees only projects where they hold a membership (other projects return `404`). Inside an assigned project, `architect` edits docs, runs drafts, approves specs, answers decisions, and assigns inbox items; `developer` takes over tasks, starts bugfixes, triggers reviews or fixes, answers blockers, and links pull requests; `viewer` has read-only access.
+- Disabling a user revokes their active sessions, paired devices, and live pairing codes immediately and closes any open event stream.
+
+```sh
+saka user list
+saka user invite alice --name "Alice" --role member --project my-app:developer
+saka user disable alice
+saka user enable alice
+saka user member list my-app
+saka user member add my-app alice --role architect
+saka user member rm my-app alice
+```
+
+An invite code lasts 72 hours and is shown once. The invited person opens the instance's `/setup` page in a browser, enters the invite code and a device name, and registers their passkey. In the web app, owners manage users and invites under **Settings → Users** and project memberships under **Settings → `<project>` → Members**.
 
 ## Desktop app
 

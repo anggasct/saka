@@ -126,6 +126,7 @@ export const EVENT_KINDS = [
   "incident.incident.state_changed",
   "incident.incident.linked",
   "delivery.inbox_item.dismissed",
+  "delivery.inbox_item.assigned",
   "intake.issue.accepted",
   "intake.issue.linked",
   "intake.issue.state_changed",
@@ -153,6 +154,12 @@ export const EVENT_KINDS = [
   "identity.credential.revoked",
   "identity.session.opened",
   "identity.session.closed",
+  "identity.user.created",
+  "identity.user.updated",
+  "identity.user.disabled",
+  "identity.user.enabled",
+  "identity.project_member.set",
+  "identity.project_member.removed",
 ] as const;
 
 export const QUERY_ROOTS = {
@@ -177,6 +184,8 @@ export const QUERY_ROOTS = {
   inbox: "inbox",
   issueIntakes: "issue-intakes",
   auth: "auth",
+  users: "users",
+  members: "project-members",
   connections: "connections",
 } as const;
 
@@ -189,6 +198,7 @@ const AFFECTS: Record<string, readonly string[]> = {
     QUERY_ROOTS.authorship,
     QUERY_ROOTS.permissionRules,
   ],
+  user: [QUERY_ROOTS.users, QUERY_ROOTS.auth, QUERY_ROOTS.members],
   hook_run: [QUERY_ROOTS.hookRuns],
   user_link: [QUERY_ROOTS.userLinks, QUERY_ROOTS.authorship],
   user_link_authorization: [QUERY_ROOTS.userLinks],

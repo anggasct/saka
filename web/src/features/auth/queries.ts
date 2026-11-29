@@ -7,6 +7,7 @@ import type { components } from "@/api/schema";
 import { platform } from "@/platform";
 
 export type AuthStatus = components["schemas"]["AuthStatus"];
+export type AuthMe = components["schemas"]["AuthMe"];
 export type AuthDevices = components["schemas"]["AuthDevices"];
 export type Device = components["schemas"]["Device"];
 export type Passkey = components["schemas"]["PasskeyCredential"];
@@ -15,6 +16,7 @@ export type PairingPurpose = components["schemas"]["PairingPurpose"];
 
 export const authKeys = {
   status: [QUERY_ROOTS.auth, "status"] as const,
+  me: [QUERY_ROOTS.auth, "me"] as const,
   devices: [QUERY_ROOTS.auth, "devices"] as const,
 };
 
@@ -43,6 +45,24 @@ export function useAuthStatus() {
     queryKey: authKeys.status,
     queryFn: ({ signal }) => fetchAuthStatus(signal),
     staleTime: 0,
+  });
+}
+
+export async function fetchAuthMe(signal: AbortSignal): Promise<AuthMe | null> {
+  const result = await api.GET("/api/v1/auth/me", { signal });
+  if (result.data !== undefined) {
+    return result.data;
+  }
+  if (result.response.status === 404 || result.response.status === 401) {
+    return null;
+  }
+  return unwrap(result);
+}
+
+export function useAuthMe() {
+  return useQuery({
+    queryKey: authKeys.me,
+    queryFn: ({ signal }) => fetchAuthMe(signal),
   });
 }
 

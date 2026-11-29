@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 
-import { api, unwrap } from "@/api/client";
+import { api, newIdempotencyKey, unwrap } from "@/api/client";
 import { QUERY_ROOTS } from "@/api/events";
 import type { components } from "@/api/schema";
 
@@ -10,22 +11,49 @@ export type InboxSummary = components["schemas"]["InboxSummary"];
 const LIMIT = 200;
 
 export const inboxKeys = {
-  list: () => [QUERY_ROOTS.inbox, "list"] as const,
+  list: (assignedToMe = false) =>
+    [QUERY_ROOTS.inbox, "list", assignedToMe ? "me" : "all"] as const,
   summary: () => [QUERY_ROOTS.inbox, "summary"] as const,
 };
 
-export function useInbox() {
+export function useInbox(assignedToMe = false) {
   return useQuery({
-    queryKey: inboxKeys.list(),
+    queryKey: inboxKeys.list(assignedToMe),
     queryFn: async ({ signal }) =>
       unwrap(
         await api.GET("/api/v1/inbox", {
-          params: { query: { limit: LIMIT } },
+          params: {
+            query: assignedToMe
+              ? { limit: LIMIT, assignee: "me" }
+              : { limit: LIMIT },
+          },
           signal,
         }),
       ).items,
   });
 }
+
+export async function assignItem(
+  itemId: string,
+  assigneeUserId: string | null,
+  idempotencyKey: string,
+): Promise<InboxItem> {
+  return unwrap(
+    await api.POST("/api/v1/inbox/{inbox_item_id}/actions/assign", {
+      params: {
+        path: { inbox_item_id: itemId },
+        header: { "Idempotency-Key": idempotencyKey },
+      },
+      body: { assignee_user_id: assigneeUserId },
+    }),
+  );
+}
+
+export async function invalidateInbox(client: QueryClient): Promise<void> {
+  await client.invalidateQueries({ queryKey: [QUERY_ROOTS.inbox] });
+}
+
+export { newIdempotencyKey };
 
 export function useInboxSummary() {
   return useQuery({

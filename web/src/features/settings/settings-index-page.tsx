@@ -1,6 +1,7 @@
 import { Link, Navigate } from "@tanstack/react-router";
 import { useState } from "react";
 
+import { useAuthMe } from "@/features/auth/queries";
 import { PageError } from "@/features/delivery/page-error";
 import { useProjects } from "@/features/delivery/queries";
 import { useT } from "@/i18n/use-t";
@@ -13,6 +14,7 @@ const INIT_COMMAND = "saka init";
 export function SettingsIndexPage() {
   const t = useT();
   const [showRemoved, setShowRemoved] = useState(false);
+  const me = useAuthMe();
   const projects = useProjects(showRemoved);
   const items = projects.data ?? [];
   const only = !showRemoved && items.length === 1 ? items[0] : undefined;
@@ -25,21 +27,32 @@ export function SettingsIndexPage() {
       />
     );
   }
+  const isOwner = me.data?.user.instance_role === "owner";
   return (
     <div className="mx-auto w-full max-w-4xl space-y-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold">{t("settings.title")}</h1>
-        <label className="flex min-h-11 items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={showRemoved}
-            className="size-5"
-            onChange={(event) => {
-              setShowRemoved(event.target.checked);
-            }}
-          />
-          <span>{t("settings.projects.showRemoved")}</span>
-        </label>
+        <div className="flex flex-wrap items-center gap-3">
+          {isOwner && (
+            <Link
+              to="/settings/users"
+              className="inline-flex min-h-11 items-center text-sm font-medium text-primary underline underline-offset-4"
+            >
+              {t("settings.users.link")}
+            </Link>
+          )}
+          <label className="flex min-h-11 items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={showRemoved}
+              className="size-5"
+              onChange={(event) => {
+                setShowRemoved(event.target.checked);
+              }}
+            />
+            <span>{t("settings.projects.showRemoved")}</span>
+          </label>
+        </div>
       </div>
       {projects.error !== null ? (
         <PageError

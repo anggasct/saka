@@ -8,7 +8,7 @@ use saka_core::ids::{CredentialId, DeviceId};
 use saka_core::vocab::{DeviceKind, PairingPurpose};
 use saka_engine::{Engine, Produced, Reply, SessionIssued};
 use serde_json::{Map, Value, json};
-use webauthn_rs::prelude::{Passkey, PublicKeyCredential, RegisterPublicKeyCredential, Uuid};
+use webauthn_rs::prelude::{Passkey, PublicKeyCredential, RegisterPublicKeyCredential};
 
 use crate::auth::{Authenticator, Caller, CeremonyKind, SESSION_COOKIE};
 use crate::authz::Authz;
@@ -234,9 +234,6 @@ pub async fn revoke_device(
     .await
 }
 
-const OPERATOR_USER_HANDLE: Uuid = Uuid::from_u128(0x0000_0000_0000_4000_8000_5a4b_0000_0001);
-const OPERATOR_USER_NAME: &str = "operator";
-
 fn refusal(status: StatusCode, code: &str) -> Response {
     ApiError::new(status, code, json!({})).into_response()
 }
@@ -298,41 +295,82 @@ pub async fn register_start(
     if !saka_core::identity::name_valid(&req.name) {
         return ApiError::validation("name", "invalid").into_response();
     }
+    if req.code.is_some() && caller.0.is_some() {
+        return ApiError::from(saka_engine::EngineError::Rejected(
+            saka_core::rejection::Rejection::PairingCodeInvalid,
+        ))
+        .into_response();
+    }
     let signed_in_user = caller
         .0
         .as_ref()
         .filter(|p| p.session.is_some())
         .map(|p| p.user_id);
-    let code = match (&req.code, signed_in_user) {
-        (None, Some(_)) => None,
-        (Some(_), Some(_)) => {
-            return ApiError::from(saka_engine::EngineError::Rejected(
-                saka_core::rejection::Rejection::PairingCodeInvalid,
-            ))
-            .into_response();
-        }
-        (Some(code), None) => {
-            tri!(
-                engine.check_pairing_code(code, &[PairingPurpose::Setup, PairingPurpose::Passkey])
-            );
-            Some(saka_core::secret::SecretText::new(code.clone()))
-        }
-        (None, None) => {
-            return ApiError::from(saka_engine::EngineError::Rejected(
-                saka_core::rejection::Rejection::PairingCodeInvalid,
-            ))
-            .into_response();
-        }
-    };
+    let (code, target_user_id, webauthn_handle, webauthn_name, webauthn_display) =
+        match (&req.code, signed_in_user) {
+            (None, Some(uid)) => {
+                let Some(user) = tri!(engine.user(uid)) else {
+                    return ApiError::not_found().into_response();
+                };
+                if user.disabled_at.is_some() {
+                    return ApiError::from(saka_engine::EngineError::Rejected(
+                        saka_core::rejection::Rejection::UserDisabled,
+                    ))
+                    .into_response();
+                }
+                (None, Some(uid), user.id.0, user.handle, user.display_name)
+            }
+            (Some(code), None) => {
+                let claimed = tri!(engine.check_pairing_code(
+                    code,
+                    &[
+                        PairingPurpose::Setup,
+                        PairingPurpose::Passkey,
+                        PairingPurpose::Invite,
+                    ],
+                ));
+                let (uid, handle, display) = if claimed.purpose == PairingPurpose::Invite {
+                    let Some(payload) = claimed.invite_payload else {
+                        return ApiError::from(saka_engine::EngineError::Rejected(
+                            saka_core::rejection::Rejection::PairingCodeInvalid,
+                        ))
+                        .into_response();
+                    };
+                    (engine.next_user_id(), payload.handle, payload.display_name)
+                } else {
+                    let uid = match claimed.target_user_id {
+                        Some(uid) => uid,
+                        None => tri!(engine.first_owner_id()),
+                    };
+                    let Some(user) = tri!(engine.user(uid)) else {
+                        return ApiError::not_found().into_response();
+                    };
+                    (user.id, user.handle, user.display_name)
+                };
+                (
+                    Some(saka_core::secret::SecretText::new(code.clone())),
+                    Some(uid),
+                    uid.0,
+                    handle,
+                    display,
+                )
+            }
+            (Some(_), Some(_)) | (None, None) => {
+                return ApiError::from(saka_engine::EngineError::Rejected(
+                    saka_core::rejection::Rejection::PairingCodeInvalid,
+                ))
+                .into_response();
+            }
+        };
     let existing = parse_passkeys(tri!(engine.unrevoked_passkeys()));
     let exclude = existing
         .iter()
         .map(|(_, p)| p.cred_id().clone())
         .collect::<Vec<_>>();
     let (options, state) = match auth.webauthn().start_passkey_registration(
-        OPERATOR_USER_HANDLE,
-        OPERATOR_USER_NAME,
-        &req.name,
+        webauthn_handle,
+        &webauthn_name,
+        &webauthn_display,
         (!exclude.is_empty()).then_some(exclude),
     ) {
         Ok(started) => started,
@@ -348,7 +386,7 @@ pub async fn register_start(
             state: Box::new(state),
             name: req.name,
             code,
-            user_id: signed_in_user,
+            user_id: target_user_id,
         },
         engine.now().0,
     );

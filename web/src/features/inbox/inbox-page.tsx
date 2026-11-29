@@ -1,5 +1,9 @@
-import { useT } from "@/i18n/use-t";
+import { useState } from "react";
+
+import { useAuthMe } from "@/features/auth/queries";
 import { PageError } from "@/features/delivery/page-error";
+import { useUsers } from "@/features/users/queries";
+import { useT } from "@/i18n/use-t";
 import { Card } from "@/ui/card";
 import { Skeleton } from "@/ui/skeleton";
 
@@ -27,17 +31,40 @@ function Empty() {
 
 export function InboxPage({ focus }: { focus?: string }) {
   const t = useT();
-  const inbox = useInbox();
+  const [assignedToMe, setAssignedToMe] = useState(false);
+  const inbox = useInbox(assignedToMe);
+  const me = useAuthMe();
+  const users = useUsers(me.data !== null && me.data !== undefined);
   const items = inbox.data ?? [];
+  const isOwner = me.data?.user.instance_role === "owner";
+  const architectProjects = new Set(
+    (me.data?.projects ?? [])
+      .filter((p) => p.role === "architect")
+      .map((p) => p.project_id),
+  );
+  const people = users.data ?? [];
   return (
     <div className="mx-auto w-full max-w-4xl space-y-4 p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h1 className="text-2xl font-semibold">{t("inbox.title")}</h1>
-        {items.length > 0 && (
-          <p className="text-sm text-muted-foreground">
-            {t("inbox.summary", { count: items.length })}
-          </p>
-        )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-baseline gap-3">
+          <h1 className="text-2xl font-semibold">{t("inbox.title")}</h1>
+          {items.length > 0 && (
+            <p className="text-sm text-muted-foreground">
+              {t("inbox.summary", { count: items.length })}
+            </p>
+          )}
+        </div>
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={assignedToMe}
+            className="size-5"
+            onChange={(event) => {
+              setAssignedToMe(event.target.checked);
+            }}
+          />
+          <span>{t("inbox.filter.assignedToMe")}</span>
+        </label>
       </div>
       {focus !== undefined &&
         !inbox.isPending &&
@@ -71,7 +98,12 @@ export function InboxPage({ focus }: { focus?: string }) {
         <ul className="space-y-3">
           {items.map((item) => (
             <li key={item.id}>
-              <InboxCard item={item} focused={item.id === focus} />
+              <InboxCard
+                item={item}
+                focused={item.id === focus}
+                canAssign={isOwner || architectProjects.has(item.project_id)}
+                users={people}
+              />
             </li>
           ))}
         </ul>

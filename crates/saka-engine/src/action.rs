@@ -41,6 +41,11 @@ pub enum Produced<'a> {
     Pairing(&'a saka_core::identity::Pairing),
     Device(&'a saka_core::identity::Device),
     Credential(&'a saka_core::identity::Credential),
+    User(&'a saka_core::identity::User),
+    ProjectMember(
+        &'a saka_core::identity::ProjectMember,
+        &'a saka_core::identity::User,
+    ),
     Nothing,
 }
 

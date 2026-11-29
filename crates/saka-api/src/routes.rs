@@ -24,6 +24,7 @@ pub mod system;
 pub mod tasks;
 pub mod tracker_intakes;
 pub mod user_links;
+pub mod users;
 
 use std::time::Duration;
 
