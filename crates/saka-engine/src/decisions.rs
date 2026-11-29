@@ -54,7 +54,7 @@ impl Engine {
         note: Option<String>,
         cause: &Cause,
     ) -> Result<()> {
-        self.answer_decision_with(id, option, note, crate::OPERATOR, cause, None)
+        self.answer_decision_with(id, option, note, &cause.actor, cause, None)
             .map(|_| ())
     }
 

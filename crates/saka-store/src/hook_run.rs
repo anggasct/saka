@@ -85,6 +85,7 @@ pub struct HookRunFilter {
     pub hook: Option<String>,
     pub state: Option<HookRunState>,
     pub work_item: Option<WorkItemId>,
+    pub allowed_projects: Option<Vec<ProjectId>>,
 }
 
 pub fn list(conn: &Connection, filter: &HookRunFilter, page: &Page) -> Result<Vec<(HookRun, Key)>> {
@@ -96,6 +97,18 @@ pub fn list(conn: &Connection, filter: &HookRunFilter, page: &Page) -> Result<Ve
         binds.push(value);
         clauses.push(clause.replace('?', &format!("?{}", binds.len())));
     };
+    if let Some(allowed) = &filter.allowed_projects {
+        if allowed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = allowed.iter().map(|p| p.0.to_string()).collect();
+        let json = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into());
+        add(
+            "project_id IN (SELECT value FROM json_each(?))",
+            Box::new(json),
+            &mut binds,
+        );
+    }
     if let Some(p) = filter.project {
         add("project_id = ?", Box::new(p.to_string()), &mut binds);
     }

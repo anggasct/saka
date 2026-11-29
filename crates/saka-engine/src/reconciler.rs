@@ -32,10 +32,8 @@ impl Engine {
                 spec_dependencies: read::spec_dependencies(c, None)?,
                 quotas: read::account_quotas(c)?,
                 port_blocks: Some(self.cfg.env.port_blocks()),
-                user_links: saka_store::user_link::active_user_links(c)?
-                    .into_iter()
-                    .filter(|l| l.owner == crate::OPERATOR)
-                    .collect(),
+                user_links: saka_store::user_link::active_user_links(c)?,
+                fallback_owner_id: saka_store::identity::first_owner_id(c)?,
                 authorships: saka_store::authorship::project_authorships(c)?,
                 deployments: saka_store::deployment::unfinished(c)?,
             })

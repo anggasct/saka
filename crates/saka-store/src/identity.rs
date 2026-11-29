@@ -403,6 +403,20 @@ pub fn active_devices(conn: &Connection) -> Result<Vec<Device>> {
     Ok(out)
 }
 
+pub fn active_devices_for_user(conn: &Connection, user_id: UserId) -> Result<Vec<Device>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {DEVICE_COLUMNS} FROM device
+         WHERE revoked_at IS NULL AND user_id = ?1
+         ORDER BY created_at, id"
+    ))?;
+    let mut rows = stmt.query([user_id.to_string()])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(device_row(row)?);
+    }
+    Ok(out)
+}
+
 pub fn touch_device(tx: &Transaction<'_>, id: DeviceId, now: Timestamp) -> Result<()> {
     tx.execute(
         "UPDATE device SET last_used_at = ?2
@@ -581,6 +595,23 @@ pub fn active_credential_list(conn: &Connection) -> Result<Vec<Credential>> {
          WHERE revoked_at IS NULL ORDER BY created_at, id"
     ))?;
     let mut rows = stmt.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(credential_row(row)?);
+    }
+    Ok(out)
+}
+
+pub fn active_credential_list_for_user(
+    conn: &Connection,
+    user_id: UserId,
+) -> Result<Vec<Credential>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {CREDENTIAL_COLUMNS} FROM credential
+         WHERE revoked_at IS NULL AND user_id = ?1
+         ORDER BY created_at, id"
+    ))?;
+    let mut rows = stmt.query([user_id.to_string()])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         out.push(credential_row(row)?);

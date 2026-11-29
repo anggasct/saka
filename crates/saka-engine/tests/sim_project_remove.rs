@@ -83,6 +83,7 @@ fn remove_refuses_active_work_then_cancels_tasks_drafts_and_dismisses_inbox() {
                 project: Some(sim.project_id),
                 kind: None,
                 closed: false,
+                ..Default::default()
             },
             &Page {
                 after: None,
@@ -133,6 +134,7 @@ fn removed_project_stops_reconciler_webhooks_and_doctor_failures() {
                 project: Some(sim.project_id),
                 kind: None,
                 closed: false,
+                ..Default::default()
             },
             &Page {
                 after: None,
@@ -147,6 +149,7 @@ fn removed_project_stops_reconciler_webhooks_and_doctor_failures() {
                 project: Some(sim.project_id),
                 kind: None,
                 closed: true,
+                ..Default::default()
             },
             &Page {
                 after: None,
@@ -211,6 +214,7 @@ fn removed_project_stops_reconciler_webhooks_and_doctor_failures() {
             &DiagnosticFilter {
                 project_id: Some(sim.project_id),
                 checks: Some([CheckId::ProjectConfig].into()),
+                ..DiagnosticFilter::default()
             },
             "0.1.0-test",
         ))
@@ -294,6 +298,7 @@ fn re_registering_restores_same_project_id_and_resumes_polling_and_doctor() {
             &DiagnosticFilter {
                 project_id: Some(original_id),
                 checks: Some([CheckId::ProjectConfig].into()),
+                ..DiagnosticFilter::default()
             },
             "0.1.0-test",
         ))

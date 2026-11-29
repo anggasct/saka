@@ -30,11 +30,13 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
+use saka_core::authz::Permission;
 use saka_core::ids::InboxItemId;
 use saka_engine::{Produced, Reply};
 use serde_json::Value;
 
+use crate::authz::Authz;
 use crate::dto::{self};
 use crate::http::{Mutation, body, mutate, path_id, require_key};
 use crate::problem::ApiError;
@@ -89,6 +91,7 @@ fn no_content(p: Produced<'_>) -> Reply {
 )]
 pub async fn dismiss_inbox_item(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
@@ -100,6 +103,11 @@ pub async fn dismiss_inbox_item(
     let req: dto::RequiredReason = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
     let project = tri!(engine.inbox_item(item)).map(|i| i.project_id);
+    if let Some(pid) = project {
+        tri!(authz.require_project(Permission::AssignInbox, pid));
+    } else if !authz.is_owner() {
+        return ApiError::not_found().into_response();
+    }
     let respond = |p: Produced<'_>| match p {
         Produced::Inbox(i) => reply(StatusCode::OK, &dto::InboxItem::from(i)),
         _ => unexpected(),

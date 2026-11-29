@@ -50,7 +50,7 @@ pub use state::{ApiConfig, AppState};
         routes::deployments::list_environments, routes::deployments::list_deployments, routes::deployments::get_deployment, routes::deployments::deploy_environment, routes::deployments::cancel_deployment, routes::deployments::draft_fix, routes::tasks::accept_unverified,
         routes::incidents::list_incident_sources, routes::incidents::list_incidents, routes::incidents::get_incident, routes::incidents::draft_incident_fix, routes::incidents::revert_incident, routes::incidents::dismiss_incident,
         hooks::receive_incident, hooks::receive_tracker,
-        routes::operations::list_project_hooks, routes::operations::list_hook_runs, routes::operations::get_hook_run, routes::inbox::list_inbox, routes::inbox::inbox_summary, routes::dismiss_inbox_item, routes::operations::rerun_hook,
+        routes::operations::list_project_hooks, routes::operations::list_hook_runs, routes::operations::get_hook_run, routes::inbox::list_inbox, routes::inbox::inbox_summary, routes::inbox::assign_inbox_item, routes::dismiss_inbox_item, routes::operations::rerun_hook,
         auth_routes::status, auth_routes::create_pairing, auth_routes::pair, auth_routes::list_devices, auth_routes::revoke_device,
         auth_routes::register_start, auth_routes::register_finish, auth_routes::login_start, auth_routes::login_finish, auth_routes::logout, auth_routes::revoke_credential,
         routes::system::meta, routes::system::events, routes::operations::diagnostics,
@@ -184,6 +184,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/inbox", get(routes::inbox::list_inbox))
         .route("/api/v1/inbox/summary", get(routes::inbox::inbox_summary))
+        .route(
+            "/api/v1/inbox/{inbox_item_id}/actions/assign",
+            post(routes::inbox::assign_inbox_item),
+        )
         .route(
             "/api/v1/inbox/{inbox_item_id}/dismiss",
             post(routes::dismiss_inbox_item),

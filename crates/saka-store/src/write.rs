@@ -196,6 +196,7 @@ pub struct Batch {
     pub removed_user_links: Vec<saka_core::ids::UserLinkId>,
     pub project_authorships: Vec<crate::authorship::ProjectAuthorshipRow>,
     pub inbox_dismissals: Vec<crate::inbox::InboxDismissal>,
+    pub inbox_assignments: Vec<crate::inbox::InboxAssignment>,
     pub new_users: Vec<saka_core::identity::User>,
     pub updated_users: Vec<saka_core::identity::User>,
     pub disabled_users: Vec<saka_core::ids::UserId>,
@@ -569,6 +570,9 @@ pub(crate) fn write(
     for d in &b.inbox_dismissals {
         crate::inbox::dismiss(tx, d, b.now)?;
     }
+    for a in &b.inbox_assignments {
+        crate::inbox::assign(tx, a)?;
+    }
     let mut opened = Vec::new();
     for s in inbox {
         crate::inbox::sync(tx, s, b.now, &mut opened)?;
@@ -790,13 +794,15 @@ fn task(tx: &Transaction<'_>, t: &Task) -> Result<()> {
     let i = &t.item;
     tx.execute(
         "INSERT INTO work_item (id, project_id, origin, spec_id, spec_revision_id, step_id, step_index, task_key, work,
-           repo_id, branch, state, stage, stage_phase, priority, version, admitted_at, done_at, start_approved_at, created_at, updated_at, kind, revert_of, revert_reason, redo_of, redo_reason, redo_note)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
+           repo_id, branch, state, stage, stage_phase, priority, version, admitted_at, done_at, start_approved_at, triggered_by_user_id, created_at, updated_at, kind, revert_of, revert_reason, redo_of, redo_reason, redo_note)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?28, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
          ON CONFLICT (id) DO UPDATE SET spec_revision_id = excluded.spec_revision_id, kind = excluded.kind,
            step_index = excluded.step_index, work = excluded.work, repo_id = excluded.repo_id, state = excluded.state, stage = excluded.stage,
            stage_phase = excluded.stage_phase, priority = excluded.priority, version = excluded.version,
            admitted_at = excluded.admitted_at, done_at = excluded.done_at,
-           start_approved_at = excluded.start_approved_at, updated_at = excluded.updated_at",
+           start_approved_at = excluded.start_approved_at,
+           triggered_by_user_id = COALESCE(work_item.triggered_by_user_id, excluded.triggered_by_user_id),
+           updated_at = excluded.updated_at",
         params![
             i.id.to_string(),
             i.project_id.to_string(),
@@ -825,6 +831,7 @@ fn task(tx: &Transaction<'_>, t: &Task) -> Result<()> {
             t.redo.as_ref().map(|r| r.of.to_string()),
             t.redo.as_ref().map(|r| r.reason.as_str()),
             t.redo.as_ref().and_then(|r| r.note.as_deref()),
+            i.triggered_by_user_id.map(|id| id.to_string()),
         ],
     )?;
     if let Some(x) = &t.external {

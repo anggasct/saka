@@ -1,7 +1,8 @@
 use crate::admission::{self, Candidate, Waiting};
 use crate::authorship::{ProjectAuthorship, UserLink, resume_trigger};
 use crate::deploy::{Deployment, startable};
-use crate::ids::{SpecId, WorkItemId};
+use crate::identity::user_owner_key;
+use crate::ids::{SpecId, UserId, WorkItemId};
 use crate::job::{Job, JobKind};
 use crate::model::{AccountQuota, Spec, SpecDependency, Task, WorkItemDependency};
 use crate::react::phase_jobs;
@@ -27,6 +28,7 @@ pub struct Snapshot {
     pub quotas: Vec<AccountQuota>,
     pub port_blocks: Option<usize>,
     pub user_links: Vec<UserLink>,
+    pub fallback_owner_id: Option<UserId>,
     pub authorships: Vec<ProjectAuthorship>,
     pub deployments: Vec<Deployment>,
 }
@@ -150,7 +152,21 @@ fn credential_resume(
         .authorships
         .iter()
         .find(|a| a.project_id == task.item.project_id);
-    resume_trigger(task.open_blocker()?, &snapshot.user_links, authorship, now)
+    let owner_key = task
+        .item
+        .triggered_by_user_id
+        .or(snapshot.fallback_owner_id)
+        .map(user_owner_key);
+    let links: Vec<UserLink> = match owner_key.as_deref() {
+        Some(owner) => snapshot
+            .user_links
+            .iter()
+            .filter(|l| l.owner == owner)
+            .cloned()
+            .collect(),
+        None => snapshot.user_links.clone(),
+    };
+    resume_trigger(task.open_blocker()?, &links, authorship, now)
 }
 
 pub fn reconcile(

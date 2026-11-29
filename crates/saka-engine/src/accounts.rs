@@ -164,8 +164,20 @@ impl Engine {
         cause: &Cause,
         action: Option<&Action<'_>>,
     ) -> Result<AuthorizationView> {
+        self.start_user_link_for(integration_id, &cause.actor, cause, action)
+            .await
+    }
+
+    pub async fn start_user_link_for(
+        &self,
+        integration_id: &str,
+        owner: &str,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<AuthorizationView> {
         self.check_device_flow(integration_id)?;
-        let owner = cause.actor.as_str();
+        let owner = self.owner_key_for(owner)?;
+        let owner = owner.as_str();
         let reusable = |now: Timestamp| -> Result<Option<UserLinkAuthorization>> {
             Ok(self
                 .store
@@ -258,6 +270,7 @@ impl Engine {
         id: UserLinkAuthorizationId,
     ) -> Result<AuthorizationView> {
         self.integration(integration_id)?;
+        let owner = self.owner_key_for(owner)?;
         let row = self
             .store
             .read(|c| rows::authorization(c, id))?
@@ -269,8 +282,9 @@ impl Engine {
 
     pub fn user_link(&self, integration_id: &str, owner: &str) -> Result<UserLink> {
         self.integration(integration_id)?;
+        let owner = self.owner_key_for(owner)?;
         self.store
-            .read(|c| rows::user_link(c, owner, integration_id))?
+            .read(|c| rows::user_link(c, &owner, integration_id))?
             .map(|r| r.link)
             .ok_or(EngineError::Rejected(Rejection::UserLinkNotFound))
     }
@@ -281,9 +295,27 @@ impl Engine {
         cause: &Cause,
         action: Option<&Action<'_>>,
     ) -> Result<()> {
+        self.remove_user_link_for(integration_id, &cause.actor, cause, action)
+    }
+
+    pub fn remove_user_link_for(
+        &self,
+        integration_id: &str,
+        owner: &str,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<()> {
         self.integration(integration_id)?;
         let _guard = self.locked()?;
-        let in_use = self.user_mode_projects(integration_id)?;
+        let owner_key = self.owner_key_for(owner)?;
+        let owner_uid = self.user_id_for_actor(&owner_key)?;
+        let fallback_owner = self.first_owner_id()?;
+        let in_use = match owner_uid {
+            Some(uid) if uid != fallback_owner => self.store.read(|c| {
+                saka_store::authorship::live_user_mode_projects_for_user(c, integration_id, uid)
+            })?,
+            _ => self.user_mode_projects(integration_id)?,
+        };
         if !in_use.is_empty() {
             let projects: Vec<_> = in_use
                 .iter()
@@ -297,7 +329,7 @@ impl Engine {
         let now = self.now();
         let existing = self
             .store
-            .read(|c| rows::user_link(c, &cause.actor, integration_id))?;
+            .read(|c| rows::user_link(c, &owner_key, integration_id))?;
         let mut batch = Batch::new(now);
         if let Some(row) = &existing {
             let event = Event::UserLinkRemoved {

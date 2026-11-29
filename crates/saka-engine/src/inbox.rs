@@ -1,14 +1,13 @@
 use saka_core::event::Event;
 use saka_core::hook::{self, InboxRef, NamedRef, SpecRef, TaskRef};
-use saka_core::ids::InboxItemId;
+use saka_core::ids::{InboxItemId, ProjectId, UserId};
 use saka_core::inbox::{self, Source};
 use saka_core::rejection::Rejection;
 use saka_core::time::Timestamp;
-use saka_core::vocab::HookEvent;
-use saka_core::vocab::InboxState;
+use saka_core::vocab::{HookEvent, InboxState, InstanceRole};
 use saka_store::Batch;
 use saka_store::inbox::{
-    InboxDismissal, InboxFilter, InboxItem, InboxSummary, InboxSync, OpenedItem,
+    InboxAssignment, InboxDismissal, InboxFilter, InboxItem, InboxSummary, InboxSync, OpenedItem,
 };
 use saka_store::list::Page;
 
@@ -260,11 +259,76 @@ impl Engine {
     }
 
     pub fn inbox_summary(&self) -> Result<InboxSummary> {
+        self.inbox_summary_for(None)
+    }
+
+    pub fn inbox_summary_for(
+        &self,
+        allowed_projects: Option<&[ProjectId]>,
+    ) -> Result<InboxSummary> {
         let now = self.now();
         let day_start = Timestamp(now.0 - now.0.rem_euclid(DAY_MS));
         Ok(self
             .store
-            .read(|c| saka_store::inbox::summary(c, day_start))?)
+            .read(|c| saka_store::inbox::summary_scoped(c, day_start, allowed_projects))?)
+    }
+
+    pub fn assign_inbox_item_with(
+        &self,
+        id: InboxItemId,
+        assignee_user_id: Option<UserId>,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<InboxItem> {
+        let _guard = self.locked()?;
+        let now = self.now();
+        let mut item = self
+            .inbox_item(id)?
+            .ok_or(EngineError::Rejected(Rejection::InboxItemNotFound))?;
+        if item.state != InboxState::Open {
+            return Err(Rejection::InboxItemClosed {
+                state: item.state.as_str(),
+            }
+            .into());
+        }
+        if let Some(uid) = assignee_user_id {
+            let valid = self.store.read(|c| {
+                let Some(user) = saka_store::identity::user(c, uid)? else {
+                    return Ok(false);
+                };
+                if user.disabled_at.is_some() {
+                    return Ok(false);
+                }
+                if user.instance_role == InstanceRole::Owner {
+                    return Ok(true);
+                }
+                Ok(saka_store::identity::project_role(c, item.project_id, uid)?.is_some())
+            })?;
+            if !valid {
+                return Err(EngineError::Invalid {
+                    field: "assignee_user_id",
+                    code: "not_project_member".into(),
+                });
+            }
+        }
+        let event = Event::InboxItemAssigned {
+            inbox_item_id: id,
+            project_id: item.project_id,
+            assignee_user_id,
+        };
+        let mut batch = Batch::new(now);
+        self.push_event(&mut batch, &event, Some(item.project_id), cause, now);
+        item.assignee_user_id = assignee_user_id;
+        if let Some(a) = action {
+            let reply = (a.respond)(Produced::Inbox(&item));
+            batch.action = Some(a.record(self, cause, Some(item.project_id), Some(id.0), reply));
+        }
+        batch.inbox_assignments.push(InboxAssignment {
+            id,
+            assignee_user_id,
+        });
+        self.commit(&batch)?;
+        Ok(item)
     }
 
     pub fn dismiss_inbox_item_with(

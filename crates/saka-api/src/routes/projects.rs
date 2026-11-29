@@ -2,12 +2,14 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use saka_core::authz::Permission;
 use saka_core::ids::ProjectId;
 use saka_core::secret::SecretText;
 use saka_core::vocab::{AuthorshipMode, ReloadTrigger};
 use saka_engine::{AddProject, CheckConfig, Produced};
 
 use super::{no_content, reply, unexpected};
+use crate::authz::Authz;
 use crate::dto;
 use crate::http::{Mutation, body, encode_cursor, mutate, ok, page, path_id, require_key};
 use crate::problem::ApiError;
@@ -25,11 +27,13 @@ use crate::state::AppState;
 )]
 pub async fn add_project(
     State(s): State<AppState>,
+    authz: Authz,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
+    tri!(authz.require_global(Permission::ManageGlobalSettings));
     let key = tri!(require_key(&headers));
     let req: dto::AddProjectBody = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
@@ -79,11 +83,13 @@ pub async fn add_project(
 )]
 pub async fn check_project_config(
     State(s): State<AppState>,
+    authz: Authz,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
+    tri!(authz.require_global(Permission::ManageGlobalSettings));
     let key = tri!(require_key(&headers));
     let req: dto::CheckConfigBody = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
@@ -128,22 +134,24 @@ pub async fn check_project_config(
 )]
 pub async fn list_projects(
     State(s): State<AppState>,
+    authz: Authz,
     Query(q): Query<dto::ProjectListQuery>,
 ) -> Response {
     let engine = tri!(s.engine());
     let include_removed = q.include_removed.unwrap_or(false);
+    let allowed = tri!(authz.allowed_projects());
     let scope = if include_removed {
-        "projects:all"
+        format!("projects:all:{}", authz.user_id())
     } else {
-        "projects"
+        format!("projects:{}", authz.user_id())
     };
-    let p = tri!(page(q.cursor.as_deref(), q.limit, scope));
-    let paged = tri!(engine.projects(&p, include_removed));
+    let p = tri!(page(q.cursor.as_deref(), q.limit, &scope));
+    let paged = tri!(engine.projects_scoped(&p, include_removed, allowed.as_deref()));
     ok(
         StatusCode::OK,
         &dto::Page {
             items: paged.items.iter().map(dto::Project::from_view).collect(),
-            next_cursor: paged.next.map(|k| encode_cursor(k, scope)),
+            next_cursor: paged.next.map(|k| encode_cursor(k, &scope)),
         },
     )
 }
@@ -153,10 +161,15 @@ pub async fn list_projects(
     params(("project_id" = uuid::Uuid, Path)),
     responses((status = 200, body = dto::Project), (status = 404, body = dto::Problem, content_type = "application/problem+json"))
 )]
-pub async fn get_project(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+pub async fn get_project(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(id): Path<String>,
+) -> Response {
     let engine = tri!(s.engine());
-    let id = tri!(path_id(&id));
-    match tri!(engine.project(ProjectId(id))) {
+    let id = ProjectId(tri!(path_id(&id)));
+    tri!(authz.require_project(Permission::ReadProject, id));
+    match tri!(engine.project(id)) {
         Some(v) => ok(StatusCode::OK, &dto::Project::from_view(&v)),
         None => ApiError::not_found().into_response(),
     }
@@ -173,12 +186,14 @@ pub async fn get_project(State(s): State<AppState>, Path(id): Path<String>) -> R
 )]
 pub async fn reload_project(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
+    tri!(authz.require_global(Permission::ManageProjectLifecycle));
     let key = tri!(require_key(&headers));
     let project = ProjectId(tri!(path_id(&project)));
     let _: dto::ReloadBody = tri!(body(&raw));
@@ -223,12 +238,14 @@ pub async fn reload_project(
 )]
 pub async fn remove_project(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
+    tri!(authz.require_global(Permission::ManageProjectLifecycle));
     let key = tri!(require_key(&headers));
     let project = ProjectId(tri!(path_id(&project)));
     let req: dto::RemoveProjectBody = tri!(body(&raw));
@@ -273,12 +290,14 @@ pub async fn remove_project(
 )]
 pub async fn set_secret(
     State(s): State<AppState>,
+    authz: Authz,
     Path((project, name)): Path<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
+    tri!(authz.require_global(Permission::ManageProjectSecrets));
     let key = tri!(require_key(&headers));
     let project = ProjectId(tri!(path_id(&project)));
     let req: dto::SetSecretBody = tri!(body(&raw));
@@ -318,9 +337,14 @@ pub async fn set_secret(
         (status = "4XX", body = dto::Problem, content_type = "application/problem+json"),
     )
 )]
-pub async fn list_secrets(State(s): State<AppState>, Path(project): Path<String>) -> Response {
+pub async fn list_secrets(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(project): Path<String>,
+) -> Response {
     let engine = tri!(s.engine());
     let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::ReadProject, project));
     let items = tri!(engine.secrets(project));
     ok(
         StatusCode::OK,
@@ -340,12 +364,14 @@ pub async fn list_secrets(State(s): State<AppState>, Path(project): Path<String>
 )]
 pub async fn remove_secret(
     State(s): State<AppState>,
+    authz: Authz,
     Path((project, name)): Path<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
+    tri!(authz.require_global(Permission::ManageProjectSecrets));
     let key = tri!(require_key(&headers));
     let project = ProjectId(tri!(path_id(&project)));
     let engine = tri!(s.engine().cloned());
@@ -381,10 +407,15 @@ pub async fn remove_secret(
         (status = 404, body = dto::Problem, content_type = "application/problem+json"),
     )
 )]
-pub async fn get_authorship(State(s): State<AppState>, Path(project): Path<String>) -> Response {
+pub async fn get_authorship(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(project): Path<String>,
+) -> Response {
     let engine = tri!(s.engine());
     let project = ProjectId(tri!(path_id(&project)));
-    let view = tri!(engine.project_authorship(project));
+    tri!(authz.require_project(Permission::ReadProject, project));
+    let view = tri!(engine.project_authorship_for(project, authz.user_id()));
     ok(StatusCode::OK, &dto::ProjectAuthorship::from_view(&view))
 }
 
@@ -398,12 +429,14 @@ pub async fn get_authorship(State(s): State<AppState>, Path(project): Path<Strin
 )]
 pub async fn set_authorship(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
+    tri!(authz.require_global(Permission::ManageProjectAuthorship));
     let key = tri!(require_key(&headers));
     let project = ProjectId(tri!(path_id(&project)));
     let req: dto::SetAuthorshipBody = tri!(body(&raw));
@@ -451,12 +484,14 @@ pub async fn set_authorship(
 )]
 pub async fn set_user_token(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
+    tri!(authz.require_global(Permission::ManageProjectAuthorship));
     let key = tri!(require_key(&headers));
     let project = ProjectId(tri!(path_id(&project)));
     let req: dto::SetUserTokenBody = tri!(body(&raw));
@@ -503,12 +538,14 @@ pub async fn set_user_token(
 )]
 pub async fn remove_user_token(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
+    tri!(authz.require_global(Permission::ManageProjectAuthorship));
     let key = tri!(require_key(&headers));
     let project = ProjectId(tri!(path_id(&project)));
     let engine = tri!(s.engine().cloned());

@@ -86,6 +86,7 @@ fn cancelled(key: &str, branch: &str) -> Task {
         admitted_at: None,
         done_at: None,
         start_approved_at: None,
+        triggered_by_user_id: None,
         created_at: Timestamp(1_000),
         updated_at: Timestamp(1_000),
     });

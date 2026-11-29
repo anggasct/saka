@@ -15,7 +15,7 @@ use crate::ids::{
     EnvironmentId, GateResultId, HookRunId, InboxItemId, IncidentId, IssueIntakeId, LoginSessionId,
     PairingId, PermissionRequestId, PermissionRuleId, ProjectId, RegressionCheckId, RepoId,
     ReviewId, SessionId, SpecDraftAttemptId, SpecDraftId, SpecId, SpecRevisionId, StageRunId,
-    UsageRecordId, UserLinkAuthorizationId, UserLinkId, WorkItemId,
+    UsageRecordId, UserId, UserLinkAuthorizationId, UserLinkId, WorkItemId,
 };
 use crate::job::JobKind;
 use crate::model::{
@@ -1177,6 +1177,12 @@ pub enum Event {
         source_id: String,
         reason: String,
     },
+    #[serde(rename = "delivery.inbox_item.assigned")]
+    InboxItemAssigned {
+        inbox_item_id: InboxItemId,
+        project_id: ProjectId,
+        assignee_user_id: Option<UserId>,
+    },
     #[serde(rename = "identity.pairing.created")]
     PairingCreated {
         pairing_id: PairingId,
@@ -1539,7 +1545,8 @@ impl Event {
             | E::IncidentStateChanged { incident_id, .. }
             | E::IncidentLinked { incident_id, .. } => Stream::Incident(*incident_id),
             E::DeployGateChanged { work_item_id, .. } => Stream::WorkItem(*work_item_id),
-            E::InboxItemDismissed { inbox_item_id, .. } => Stream::InboxItem(*inbox_item_id),
+            E::InboxItemDismissed { inbox_item_id, .. }
+            | E::InboxItemAssigned { inbox_item_id, .. } => Stream::InboxItem(*inbox_item_id),
             E::PairingCreated { pairing_id, .. } => Stream::Pairing(*pairing_id),
             E::DevicePaired { device_id, .. } | E::DeviceRevoked { device_id } => {
                 Stream::Device(*device_id)

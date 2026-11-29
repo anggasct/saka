@@ -1,11 +1,13 @@
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
+use saka_core::authz::Permission;
 use saka_core::ids::{DeploymentId, ProjectId};
 use saka_engine::Produced;
 
 use super::{reply, unexpected};
+use crate::authz::Authz;
 use crate::dto;
 use crate::http::{Mutation, body, encode_cursor, mutate, ok, page, path_id, require_key};
 use crate::problem::ApiError;
@@ -16,9 +18,14 @@ use crate::state::AppState;
     params(("project_id" = uuid::Uuid, Path)),
     responses((status = 200, body = dto::EnvironmentList), (status = 404, body = dto::Problem, content_type = "application/problem+json"))
 )]
-pub async fn list_environments(State(s): State<AppState>, Path(project): Path<String>) -> Response {
+pub async fn list_environments(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(project): Path<String>,
+) -> Response {
     let engine = tri!(s.engine());
     let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::ReadProject, project));
     let views = tri!(engine.environments(project));
     ok(
         StatusCode::OK,
@@ -35,11 +42,13 @@ pub async fn list_environments(State(s): State<AppState>, Path(project): Path<St
 )]
 pub async fn list_deployments(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     Query(q): Query<dto::DeploymentQuery>,
 ) -> Response {
     let engine = tri!(s.engine());
     let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::ReadProject, project));
     let state = match q.state.as_deref().filter(|v| !v.is_empty()) {
         None => None,
         Some(v) => Some(tri!(
@@ -65,10 +74,15 @@ pub async fn list_deployments(
     params(("deployment_id" = uuid::Uuid, Path)),
     responses((status = 200, body = dto::Deployment), (status = 404, body = dto::Problem, content_type = "application/problem+json"))
 )]
-pub async fn get_deployment(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+pub async fn get_deployment(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(id): Path<String>,
+) -> Response {
     let engine = tri!(s.engine());
     let id = DeploymentId(tri!(path_id(&id)));
     let detail = tri!(engine.deployment(id));
+    tri!(authz.require_project(Permission::ReadProject, detail.row.deployment.project_id));
     ok(StatusCode::OK, &dto::Deployment::from(&detail))
 }
 
@@ -80,14 +94,16 @@ pub async fn get_deployment(State(s): State<AppState>, Path(id): Path<String>) -
 )]
 pub async fn deploy_environment(
     State(s): State<AppState>,
+    authz: Authz,
     Path((project, environment)): Path<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::ManageDrafts, project));
+    let key = tri!(require_key(&headers));
     let req: dto::RequiredReason = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
     let respond = |p: Produced<'_>| match p {
@@ -126,16 +142,26 @@ pub async fn deploy_environment(
 )]
 pub async fn cancel_deployment(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let id = DeploymentId(tri!(path_id(&id)));
-    let req: dto::RequiredReason = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
+    let project = engine
+        .deployment(id)
+        .ok()
+        .map(|d| d.row.deployment.project_id);
+    if let Some(pid) = project {
+        tri!(authz.require_project(Permission::ManageDrafts, pid));
+    } else if !authz.is_owner() {
+        return ApiError::not_found().into_response();
+    }
+    let key = tri!(require_key(&headers));
+    let req: dto::RequiredReason = tri!(body(&raw));
     let respond = |p: Produced<'_>| match p {
         Produced::Deployment(row) => reply(StatusCode::OK, &dto::Deployment::from(row)),
         _ => unexpected(),
@@ -155,10 +181,6 @@ pub async fn cancel_deployment(
         m,
         &respond,
         |cause, action| async move {
-            let project = engine
-                .deployment(id)
-                .ok()
-                .map(|d| d.row.deployment.project_id);
             engine
                 .cancel_deployment_with(id, &req.reason, &cause, Some(&action))
                 .map(|_| project)
@@ -176,16 +198,26 @@ pub async fn cancel_deployment(
 )]
 pub async fn draft_fix(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let id = DeploymentId(tri!(path_id(&id)));
-    let req: dto::DraftFixBody = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
+    let project = engine
+        .deployment(id)
+        .ok()
+        .map(|d| d.row.deployment.project_id);
+    if let Some(pid) = project {
+        tri!(authz.require_project(Permission::ManageDrafts, pid));
+    } else if !authz.is_owner() {
+        return ApiError::not_found().into_response();
+    }
+    let key = tri!(require_key(&headers));
+    let req: dto::DraftFixBody = tri!(body(&raw));
     let viewer = engine.clone();
     let respond = move |p: Produced<'_>| match p {
         Produced::Draft(d) => reply(
@@ -209,10 +241,6 @@ pub async fn draft_fix(
         m,
         &respond,
         |cause, action| async move {
-            let project = engine
-                .deployment(id)
-                .ok()
-                .map(|d| d.row.deployment.project_id);
             engine
                 .draft_fix_with(id, req.note.as_deref(), &cause, Some(&action))
                 .await

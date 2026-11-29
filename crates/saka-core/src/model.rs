@@ -11,7 +11,7 @@ use crate::ids::{
     BlockerId, ChangeRequestId, DecisionRequestId, EnvironmentId, GateResultId,
     PermissionRequestId, PermissionRuleId, ProjectId, RegressionCheckId, RepoId, ReviewId,
     SessionId, SpecDraftAttemptId, SpecDraftId, SpecId, SpecRevisionId, StageRunId, UsageRecordId,
-    WorkItemId,
+    UserId, WorkItemId,
 };
 use crate::review::Finding;
 use crate::time::Timestamp;
@@ -269,6 +269,8 @@ pub struct WorkItem {
     pub admitted_at: Option<Timestamp>,
     pub done_at: Option<Timestamp>,
     pub start_approved_at: Option<Timestamp>,
+    #[serde(default)]
+    pub triggered_by_user_id: Option<UserId>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

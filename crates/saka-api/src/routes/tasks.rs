@@ -2,11 +2,13 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use saka_core::authz::Permission;
 use saka_core::ids::{BlockerId, ProjectId, SpecId, WorkItemId};
 use saka_core::vocab::{BlockerAction, Stage};
 use saka_engine::{EngineError, Produced, WorkItemFilter};
 
 use super::{WORK_ITEM_STATES, reply, unexpected};
+use crate::authz::Authz;
 use crate::dto;
 use crate::http::{
     Mutation, body, encode_cursor, if_match, mutate, ok, page, path_id, require_key, states,
@@ -30,16 +32,31 @@ pub(super) fn opt_id(raw: Option<&str>, field: &str) -> Result<Option<uuid::Uuid
 )]
 pub async fn list_work_items(
     State(s): State<AppState>,
+    authz: Authz,
     Query(q): Query<dto::WorkItemQuery>,
 ) -> Response {
     let engine = tri!(s.engine());
+    let project = tri!(opt_id(q.project_id.as_deref(), "project_id")).map(ProjectId);
+    if let Some(pid) = project {
+        tri!(authz.require_project(Permission::ReadProject, pid));
+    }
+    let spec = tri!(opt_id(q.spec_id.as_deref(), "spec_id")).map(SpecId);
+    if let Some(sid) = spec {
+        match tri!(engine.spec(sid)) {
+            Some(v) => tri!(authz.require_project(Permission::ReadProject, v.spec.project_id)),
+            None if !authz.is_owner() => return ApiError::not_found().into_response(),
+            None => {}
+        }
+    }
     let filter = WorkItemFilter {
-        project: tri!(opt_id(q.project_id.as_deref(), "project_id")).map(ProjectId),
-        spec: tri!(opt_id(q.spec_id.as_deref(), "spec_id")).map(SpecId),
+        project,
+        spec,
         states: tri!(states(q.state.as_deref(), WORK_ITEM_STATES)),
+        allowed_projects: tri!(authz.allowed_projects()),
     };
     let key = format!(
-        "work-items:{:?}:{:?}:{}",
+        "work-items:{}:{:?}:{:?}:{}",
+        authz.user_id(),
         filter.project,
         filter.spec,
         filter.states.join(",")
@@ -60,11 +77,18 @@ pub async fn list_work_items(
     params(("work_item_id" = uuid::Uuid, Path)),
     responses((status = 200, body = dto::WorkItemDetail), (status = 404, body = dto::Problem, content_type = "application/problem+json"))
 )]
-pub async fn get_work_item(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+pub async fn get_work_item(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(id): Path<String>,
+) -> Response {
     let engine = tri!(s.engine());
     let id = tri!(path_id(&id));
     match tri!(engine.work_item(WorkItemId(id))) {
-        Some(d) => ok(StatusCode::OK, &dto::WorkItemDetail::from_detail(&d)),
+        Some(d) => {
+            tri!(authz.require_project(Permission::ReadProject, d.task.item.project_id));
+            ok(StatusCode::OK, &dto::WorkItemDetail::from_detail(&d))
+        }
         None => ApiError::not_found().into_response(),
     }
 }
@@ -78,10 +102,18 @@ pub async fn get_work_item(State(s): State<AppState>, Path(id): Path<String>) ->
         (status = 409, body = dto::Problem, content_type = "application/problem+json")
     )
 )]
-pub async fn get_work_packet(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+pub async fn get_work_packet(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(id): Path<String>,
+) -> Response {
     let engine = tri!(s.engine());
-    let id = tri!(path_id(&id));
-    let (task, packet) = tri!(engine.work_packet(WorkItemId(id)));
+    let id = WorkItemId(tri!(path_id(&id)));
+    match tri!(engine.work_item(id)) {
+        Some(d) => tri!(authz.require_project(Permission::ReadProject, d.task.item.project_id)),
+        None => return ApiError::not_found().into_response(),
+    }
+    let (task, packet) = tri!(engine.work_packet(id));
     ok(
         StatusCode::OK,
         &dto::WorkPacket::from_packet(&task, &packet),
@@ -106,6 +138,7 @@ pub(super) enum TaskAction {
 #[allow(clippy::too_many_arguments, reason = "the request parts of one action")]
 pub(super) async fn task_action(
     s: AppState,
+    authz: Authz,
     id: String,
     method: Method,
     uri: Uri,
@@ -113,9 +146,20 @@ pub(super) async fn task_action(
     raw: Bytes,
     which: TaskAction,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let item = WorkItemId(tri!(path_id(&id)));
     let engine = tri!(s.engine().cloned());
+    let detail = tri!(engine.work_item(item));
+    let project = detail.as_ref().map(|d| d.task.item.project_id);
+    let perm = match which {
+        TaskAction::Takeover | TaskAction::Return => Permission::TakeoverTask,
+        _ => Permission::AnswerTaskBlocker,
+    };
+    if let Some(pid) = project {
+        tri!(authz.require_project(perm, pid));
+    } else if !authz.is_owner() {
+        return ApiError::not_found().into_response();
+    }
+    let key = tri!(require_key(&headers));
     let mut blocker = None;
     let mut expected = None;
     let mut return_stage = None;
@@ -188,8 +232,6 @@ pub(super) async fn task_action(
             (None, Some(req.reason))
         }
     };
-    let detail = tri!(engine.work_item(item));
-    let project = detail.as_ref().map(|d| d.task.item.project_id);
     let repo_name = detail.and_then(|d| d.repo_name);
     let respond = |p: Produced<'_>| match p {
         Produced::Task(t) => reply(
@@ -345,13 +387,14 @@ pub(super) async fn task_action(
 )]
 pub async fn start(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    task_action(s, id, method, uri, headers, raw, TaskAction::Start).await
+    task_action(s, authz, id, method, uri, headers, raw, TaskAction::Start).await
 }
 
 #[utoipa::path(
@@ -362,13 +405,14 @@ pub async fn start(
 )]
 pub async fn merge(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    task_action(s, id, method, uri, headers, raw, TaskAction::Merge).await
+    task_action(s, authz, id, method, uri, headers, raw, TaskAction::Merge).await
 }
 
 #[utoipa::path(
@@ -379,13 +423,14 @@ pub async fn merge(
 )]
 pub async fn revert(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    task_action(s, id, method, uri, headers, raw, TaskAction::Revert).await
+    task_action(s, authz, id, method, uri, headers, raw, TaskAction::Revert).await
 }
 
 #[utoipa::path(
@@ -396,13 +441,14 @@ pub async fn revert(
 )]
 pub async fn redo(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    task_action(s, id, method, uri, headers, raw, TaskAction::Redo).await
+    task_action(s, authz, id, method, uri, headers, raw, TaskAction::Redo).await
 }
 
 #[utoipa::path(
@@ -413,6 +459,7 @@ pub async fn redo(
 )]
 pub async fn accept_unverified(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
@@ -421,6 +468,7 @@ pub async fn accept_unverified(
 ) -> Response {
     task_action(
         s,
+        authz,
         id,
         method,
         uri,
@@ -438,13 +486,14 @@ pub async fn accept_unverified(
 )]
 pub async fn retry(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    task_action(s, id, method, uri, headers, raw, TaskAction::Retry).await
+    task_action(s, authz, id, method, uri, headers, raw, TaskAction::Retry).await
 }
 
 #[utoipa::path(
@@ -454,13 +503,24 @@ pub async fn retry(
 )]
 pub async fn rerun_checks(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    task_action(s, id, method, uri, headers, raw, TaskAction::RerunChecks).await
+    task_action(
+        s,
+        authz,
+        id,
+        method,
+        uri,
+        headers,
+        raw,
+        TaskAction::RerunChecks,
+    )
+    .await
 }
 
 #[utoipa::path(
@@ -470,13 +530,14 @@ pub async fn rerun_checks(
 )]
 pub async fn cancel(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    task_action(s, id, method, uri, headers, raw, TaskAction::Cancel).await
+    task_action(s, authz, id, method, uri, headers, raw, TaskAction::Cancel).await
 }
 
 #[utoipa::path(
@@ -486,13 +547,24 @@ pub async fn cancel(
 )]
 pub async fn takeover(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    task_action(s, id, method, uri, headers, raw, TaskAction::Takeover).await
+    task_action(
+        s,
+        authz,
+        id,
+        method,
+        uri,
+        headers,
+        raw,
+        TaskAction::Takeover,
+    )
+    .await
 }
 
 #[utoipa::path(
@@ -502,13 +574,14 @@ pub async fn takeover(
 )]
 pub async fn return_to_loop(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    task_action(s, id, method, uri, headers, raw, TaskAction::Return).await
+    task_action(s, authz, id, method, uri, headers, raw, TaskAction::Return).await
 }
 
 #[utoipa::path(
@@ -518,13 +591,14 @@ pub async fn return_to_loop(
 )]
 pub async fn primary_action(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    task_action(s, id, method, uri, headers, raw, TaskAction::Primary).await
+    task_action(s, authz, id, method, uri, headers, raw, TaskAction::Primary).await
 }
 
 #[utoipa::path(
@@ -534,18 +608,24 @@ pub async fn primary_action(
 )]
 pub async fn review(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let item = WorkItemId(tri!(path_id(&id)));
-    let _: dto::ReviewBody = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
     let detail = tri!(engine.work_item(item));
     let project = detail.as_ref().map(|d| d.task.item.project_id);
+    if let Some(pid) = project {
+        tri!(authz.require_project(Permission::TriggerReviewOrFix, pid));
+    } else if !authz.is_owner() {
+        return ApiError::not_found().into_response();
+    }
+    let key = tri!(require_key(&headers));
+    let _: dto::ReviewBody = tri!(body(&raw));
     let repo_name = detail.and_then(|d| d.repo_name);
     let respond = |p: Produced<'_>| match p {
         Produced::Task(t) => reply(
@@ -586,18 +666,24 @@ pub async fn review(
 )]
 pub async fn fix(
     State(s): State<AppState>,
+    authz: Authz,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let item = WorkItemId(tri!(path_id(&id)));
-    let _: dto::FixBody = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
     let detail = tri!(engine.work_item(item));
     let project = detail.as_ref().map(|d| d.task.item.project_id);
+    if let Some(pid) = project {
+        tri!(authz.require_project(Permission::TriggerReviewOrFix, pid));
+    } else if !authz.is_owner() {
+        return ApiError::not_found().into_response();
+    }
+    let key = tri!(require_key(&headers));
+    let _: dto::FixBody = tri!(body(&raw));
     let repo_name = detail.and_then(|d| d.repo_name);
     let respond = |p: Produced<'_>| match p {
         Produced::Task(t) => reply(
@@ -643,14 +729,16 @@ pub async fn fix(
 )]
 pub async fn take_external_change(
     State(s): State<AppState>,
+    authz: Authz,
     Path(project): Path<String>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
-    let key = tri!(require_key(&headers));
     let project = ProjectId(tri!(path_id(&project)));
+    tri!(authz.require_project(Permission::LinkPr, project));
+    let key = tri!(require_key(&headers));
     let req: dto::ExternalChangeRequest = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
     let known = tri!(engine.project(project)).is_some();

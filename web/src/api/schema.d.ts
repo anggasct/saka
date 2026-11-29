@@ -404,6 +404,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/inbox/{inbox_item_id}/actions/assign": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["assign_inbox_item"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/inbox/{inbox_item_id}/dismiss": {
     parameters: {
       query?: never;
@@ -1815,6 +1831,13 @@ export interface components {
        */
       option?: number | null;
     };
+    AssignInboxBody: {
+      /**
+       * Format: uuid
+       * @description Target user UUID, or `null` to unassign.
+       */
+      assignee_user_id?: string | null;
+    };
     AuthDevices: {
       credentials: components["schemas"]["PasskeyCredential"][];
       devices: components["schemas"]["Device"][];
@@ -2481,6 +2504,8 @@ export interface components {
     InboxItem: {
       /** @description The one primary action. It points at an endpoint that already exists; the inbox has none of its own. */
       action: components["schemas"]["InboxAction"];
+      /** Format: uuid */
+      assignee_user_id?: string | null;
       closed_at?: string | null;
       /** @description Only a spec approval can be dismissed. */
       dismissible: boolean;
@@ -2890,6 +2915,8 @@ export interface components {
       items: {
         /** @description The one primary action. It points at an endpoint that already exists; the inbox has none of its own. */
         action: components["schemas"]["InboxAction"];
+        /** Format: uuid */
+        assignee_user_id?: string | null;
         closed_at?: string | null;
         /** @description Only a spec approval can be dismissed. */
         dismissible: boolean;
@@ -5482,6 +5509,8 @@ export interface operations {
         kind?: string;
         /** @description `open` (default) or `closed`. */
         state?: string;
+        /** @description `me` or a user UUID. */
+        assignee?: string;
         cursor?: string;
         limit?: number;
       };
@@ -5543,6 +5572,42 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+    };
+  };
+  assign_inbox_item: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description 1 to 128 printable ASCII characters */
+        "Idempotency-Key": string;
+      };
+      path: {
+        inbox_item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AssignInboxBody"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InboxItem"];
+        };
+      };
+      "4XX": {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
       };
     };
   };

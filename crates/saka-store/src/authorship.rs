@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Row, Transaction, params};
 use saka_core::authorship::{Identity, ProjectAuthorship, ProjectUserToken};
-use saka_core::ids::ProjectId;
+use saka_core::ids::{ProjectId, UserId};
 use saka_core::time::Timestamp;
 
 use crate::codec::{i64_of, opt_vocab, u64_col, uuid, vocab};
@@ -103,6 +103,36 @@ pub fn user_mode_projects_on(conn: &Connection, integration_id: &str) -> Result<
          ORDER BY p.name, p.id",
     )?;
     let mut q = stmt.query([integration_id])?;
+    let mut out = Vec::new();
+    while let Some(row) = q.next()? {
+        out.push(ProjectName {
+            project_id: ProjectId(uuid(row, "project_id")?),
+            name: row.get("name")?,
+        });
+    }
+    Ok(out)
+}
+
+pub fn live_user_mode_projects_for_user(
+    conn: &Connection,
+    integration_id: &str,
+    user_id: UserId,
+) -> Result<Vec<ProjectName>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT p.id AS project_id, p.name AS name
+         FROM project_authorship a
+         JOIN project p ON p.id = a.project_id
+         JOIN project_repo pr ON pr.project_id = p.id
+         JOIN repo r ON r.id = pr.repo_id
+         JOIN work_item w ON w.project_id = p.id
+         WHERE a.mode = 'user'
+           AND r.integration_id = ?1
+           AND p.removed_at IS NULL
+           AND w.triggered_by_user_id = ?2
+           AND w.state NOT IN ('done', 'cancelled', 'superseded')
+         ORDER BY p.name, p.id",
+    )?;
+    let mut q = stmt.query(params![integration_id, user_id.to_string()])?;
     let mut out = Vec::new();
     while let Some(row) = q.next()? {
         out.push(ProjectName {

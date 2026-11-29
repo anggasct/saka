@@ -287,6 +287,7 @@ pub async fn run(
     let filter = DiagnosticFilter {
         checks: server_checks.clone(),
         project_id: None,
+        project_only: false,
     };
     let mut client = ClientChecks { checks: Vec::new() };
 

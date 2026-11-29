@@ -4784,6 +4784,7 @@ pub struct InboxItem {
     pub action: InboxAction,
     /// Only a spec approval can be dismissed.
     pub dismissible: bool,
+    pub assignee_user_id: Option<Uuid>,
     pub opened_at: String,
     pub closed_at: Option<String>,
 }
@@ -4813,6 +4814,7 @@ impl From<&saka_engine::InboxItem> for InboxItem {
                 params: i.action.params.clone(),
             },
             dismissible: i.dismissible(),
+            assignee_user_id: i.assignee_user_id.map(|x| x.0),
             opened_at: time(i.opened_at),
             closed_at: opt_time(i.closed_at),
         }
@@ -4866,8 +4868,17 @@ pub struct InboxQuery {
     pub kind: Option<String>,
     /// `open` (default) or `closed`.
     pub state: Option<String>,
+    /// `me` or a user UUID.
+    pub assignee: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AssignInboxBody {
+    /// Target user UUID, or `null` to unassign.
+    pub assignee_user_id: Option<Uuid>,
 }
 
 /// What a pairing code is for. `setup` lets the first passkey be registered and is only issued to the local CLI; `passkey` registers another passkey; `token` pairs a client that holds a device token.

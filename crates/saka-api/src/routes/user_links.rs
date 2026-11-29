@@ -2,9 +2,11 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::Response;
+use saka_core::identity::user_owner_key;
 use saka_engine::Produced;
 
 use super::{no_content, reply, unexpected};
+use crate::authz::Authz;
 use crate::dto;
 use crate::http::{Mutation, body, mutate, ok, path_id, require_key};
 use crate::state::AppState;
@@ -21,6 +23,7 @@ use crate::state::AppState;
 )]
 pub async fn start_user_link(
     State(s): State<AppState>,
+    authz: Authz,
     Path(integration): Path<String>,
     method: Method,
     uri: Uri,
@@ -30,6 +33,7 @@ pub async fn start_user_link(
     let key = tri!(require_key(&headers));
     let _: dto::StartUserLinkBody = tri!(body(&raw));
     let engine = tri!(s.engine().cloned());
+    let owner = user_owner_key(authz.user_id());
     let respond = |p: Produced<'_>| match p {
         Produced::UserLinkAuthorization(v) => reply(
             StatusCode::ACCEPTED,
@@ -53,7 +57,7 @@ pub async fn start_user_link(
         &respond,
         |cause, action| async move {
             engine
-                .start_user_link(&integration, &cause, Some(&action))
+                .start_user_link_for(&integration, &owner, &cause, Some(&action))
                 .await
                 .map(|_| None)
                 .map_err(|e| (e, None))
@@ -72,11 +76,13 @@ pub async fn start_user_link(
 )]
 pub async fn get_user_link_authorization(
     State(s): State<AppState>,
+    authz: Authz,
     Path((integration, id)): Path<(String, String)>,
 ) -> Response {
     let engine = tri!(s.engine());
     let id = saka_core::ids::UserLinkAuthorizationId(tri!(path_id(&id)));
-    let view = tri!(engine.user_link_authorization(&integration, saka_engine::OPERATOR, id));
+    let owner = user_owner_key(authz.user_id());
+    let view = tri!(engine.user_link_authorization(&integration, &owner, id));
     ok(
         StatusCode::OK,
         &dto::UserLinkAuthorization::from_view(&view),
@@ -91,9 +97,14 @@ pub async fn get_user_link_authorization(
         (status = 404, body = dto::Problem, content_type = "application/problem+json", description = "`not_found` for an unknown integration, `user_link_not_found` without a linked account"),
     )
 )]
-pub async fn get_user_link(State(s): State<AppState>, Path(integration): Path<String>) -> Response {
+pub async fn get_user_link(
+    State(s): State<AppState>,
+    authz: Authz,
+    Path(integration): Path<String>,
+) -> Response {
     let engine = tri!(s.engine());
-    let link = tri!(engine.user_link(&integration, saka_engine::OPERATOR));
+    let owner = user_owner_key(authz.user_id());
+    let link = tri!(engine.user_link(&integration, &owner));
     ok(StatusCode::OK, &dto::UserLink::from(&link))
 }
 
@@ -107,6 +118,7 @@ pub async fn get_user_link(State(s): State<AppState>, Path(integration): Path<St
 )]
 pub async fn remove_user_link(
     State(s): State<AppState>,
+    authz: Authz,
     Path(integration): Path<String>,
     method: Method,
     uri: Uri,
@@ -115,6 +127,7 @@ pub async fn remove_user_link(
 ) -> Response {
     let key = tri!(require_key(&headers));
     let engine = tri!(s.engine().cloned());
+    let owner = user_owner_key(authz.user_id());
     let m = Mutation {
         name: "user_link.remove",
         target_type: "user_link",
@@ -131,7 +144,7 @@ pub async fn remove_user_link(
         &no_content,
         |cause, action| async move {
             engine
-                .remove_user_link(&integration, &cause, Some(&action))
+                .remove_user_link_for(&integration, &owner, &cause, Some(&action))
                 .map(|()| None)
                 .map_err(|e| (e, None))
         },

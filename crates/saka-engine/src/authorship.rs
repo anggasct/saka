@@ -1,7 +1,8 @@
 use saka_core::authorship::{
     self, GitIdentity, ProjectAuthorship, ProjectUserToken, UserLink, link_problem, mode_of,
 };
-use saka_core::ids::ProjectId;
+use saka_core::identity::user_owner_key;
+use saka_core::ids::{ProjectId, UserId};
 use saka_core::model::{Project, Repo};
 use saka_core::rejection::Rejection;
 use saka_core::secret::{SecretScope, SecretText};
@@ -14,7 +15,7 @@ use saka_store::{Batch, list, read};
 use serde_json::json;
 
 use crate::action::{Action, Produced};
-use crate::{Cause, Engine, EngineError, OPERATOR, Result};
+use crate::{Cause, Engine, EngineError, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorPreview {
@@ -66,7 +67,7 @@ impl Engine {
         Ok(mode_of(current.as_ref()))
     }
 
-    fn bound_integrations(&self, project: &Project) -> Result<Vec<Bound>> {
+    fn bound_integrations(&self, project: &Project, owner: &str) -> Result<Vec<Bound>> {
         let ids: Vec<_> = project.repos.iter().map(|r| r.repo_id).collect();
         let repos = self.store.read(|c| list::repos(c, &ids))?;
         let mut out: Vec<Bound> = Vec::new();
@@ -83,7 +84,7 @@ impl Engine {
             }
             let link = self
                 .store
-                .read(|c| user_link(c, OPERATOR, &repo.integration_id))?
+                .read(|c| user_link(c, owner, &repo.integration_id))?
                 .map(|r| r.link);
             out.push(Bound {
                 integration_id: repo.integration_id.clone(),
@@ -98,8 +99,9 @@ impl Engine {
         &self,
         project: &Project,
         current: Option<&ProjectAuthorship>,
+        owner: &str,
     ) -> Result<AuthorshipView> {
-        let bound = self.bound_integrations(project)?;
+        let bound = self.bound_integrations(project, owner)?;
         let mode = mode_of(current);
         let now = self.now();
         let default_integration = bound
@@ -157,16 +159,21 @@ impl Engine {
     }
 
     pub fn project_authorship(&self, id: ProjectId) -> Result<AuthorshipView> {
-        let project = self.project_of(id)?;
-        let current = self.store.read(|c| rows::project_authorship(c, id))?;
-        self.authorship_view(&project, current.as_ref())
+        let owner_id = self.first_owner_id()?;
+        self.project_authorship_for(id, owner_id)
     }
 
-    fn check_mode(&self, project: &Project, mode: AuthorshipMode) -> Result<()> {
+    pub fn project_authorship_for(&self, id: ProjectId, user_id: UserId) -> Result<AuthorshipView> {
+        let project = self.project_of(id)?;
+        let current = self.store.read(|c| rows::project_authorship(c, id))?;
+        self.authorship_view(&project, current.as_ref(), &user_owner_key(user_id))
+    }
+
+    fn check_mode(&self, project: &Project, mode: AuthorshipMode, owner: &str) -> Result<()> {
         match mode {
             AuthorshipMode::Bot => Ok(()),
             AuthorshipMode::User => {
-                let bound = self.bound_integrations(project)?;
+                let bound = self.bound_integrations(project, owner)?;
                 for b in &bound {
                     let supported = self
                         .ports
@@ -220,7 +227,11 @@ impl Engine {
     ) -> Result<AuthorshipView> {
         let project = self.require_active_project(id)?;
         let _guard = self.locked()?;
-        self.check_mode(&project, mode)?;
+        let owner = user_owner_key(
+            self.user_id_for_actor(&cause.actor)?
+                .unwrap_or(self.first_owner_id()?),
+        );
+        self.check_mode(&project, mode, &owner)?;
         let now = self.now();
         let row = self.store.read(|c| rows::project_authorship_row(c, id))?;
         let current = row.as_ref().map(|r| r.authorship.clone());
@@ -237,7 +248,7 @@ impl Engine {
             }
             None => current,
         };
-        let view = self.authorship_view(&project, after.as_ref())?;
+        let view = self.authorship_view(&project, after.as_ref(), &owner)?;
         if let Some(action) = action {
             let reply = (action.respond)(Produced::Authorship(&view));
             batch.action = Some(action.record(self, cause, Some(id), Some(id.0), reply));
@@ -254,8 +265,9 @@ impl Engine {
     }
 
     fn token_integration(&self, project: &Project) -> Result<String> {
+        let owner = user_owner_key(self.first_owner_id()?);
         let mut ids: Vec<String> = self
-            .bound_integrations(project)?
+            .bound_integrations(project, &owner)?
             .into_iter()
             .map(|b| b.integration_id)
             .collect();
@@ -368,7 +380,11 @@ impl Engine {
                 ciphertext: sealed.ciphertext,
             }),
         });
-        let view = self.authorship_view(&project, Some(&after))?;
+        let owner = user_owner_key(
+            self.user_id_for_actor(&cause.actor)?
+                .unwrap_or(self.first_owner_id()?),
+        );
+        let view = self.authorship_view(&project, Some(&after), &owner)?;
         if let Some(action) = action {
             let reply = (action.respond)(Produced::Authorship(&view));
             batch.action = Some(action.record(self, cause, Some(id), Some(id.0), reply));

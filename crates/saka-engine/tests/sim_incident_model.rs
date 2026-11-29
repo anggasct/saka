@@ -321,6 +321,7 @@ fn incident_findings(sim: &Sim) -> Vec<(DiagnosticStatus, String, String)> {
             &DiagnosticFilter {
                 checks: Some(BTreeSet::from([CheckId::IncidentSource])),
                 project_id: None,
+                ..DiagnosticFilter::default()
             },
             "test",
         ))

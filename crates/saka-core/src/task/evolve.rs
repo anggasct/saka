@@ -49,6 +49,7 @@ pub fn evolve(task: Option<Task>, event: &Event, now: Timestamp) -> Option<Task>
             admitted_at: None,
             done_at: None,
             start_approved_at: None,
+            triggered_by_user_id: None,
             created_at: now,
             updated_at: now,
         }));
@@ -87,6 +88,7 @@ pub fn evolve(task: Option<Task>, event: &Event, now: Timestamp) -> Option<Task>
             admitted_at: None,
             done_at: None,
             start_approved_at: None,
+            triggered_by_user_id: None,
             created_at: now,
             updated_at: now,
         });
@@ -137,6 +139,7 @@ pub fn evolve(task: Option<Task>, event: &Event, now: Timestamp) -> Option<Task>
             admitted_at: None,
             done_at: None,
             start_approved_at: None,
+            triggered_by_user_id: None,
             created_at: now,
             updated_at: now,
         });
@@ -189,6 +192,7 @@ pub fn evolve(task: Option<Task>, event: &Event, now: Timestamp) -> Option<Task>
             admitted_at: None,
             done_at: None,
             start_approved_at: None,
+            triggered_by_user_id: None,
             created_at: now,
             updated_at: now,
         });
@@ -932,6 +936,7 @@ pub(super) fn apply(t: &mut Task, event: &Event, now: Timestamp) {
         | E::IncidentStateChanged { .. }
         | E::IncidentLinked { .. }
         | E::InboxItemDismissed { .. }
+        | E::InboxItemAssigned { .. }
         | E::PairingCreated { .. }
         | E::DevicePaired { .. }
         | E::DeviceRevoked { .. }
