@@ -159,7 +159,7 @@ fn the_migration_carries_old_rows_as_features_and_adds_kinds_quick_specs_and_reg
     assert_eq!(
         store.migration().applied,
         vec![
-            39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54
+            39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55
         ]
     );
     drop(store);

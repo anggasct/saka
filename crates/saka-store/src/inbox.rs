@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, Row, ToSql, Transaction, params};
-use saka_core::ids::{InboxItemId, ProjectId, SpecId, WorkItemId};
+use saka_core::ids::{InboxItemId, ProjectId, SpecId, UserId, WorkItemId};
 use saka_core::inbox::{InboxAction, InboxDraft, Scope};
 use saka_core::time::Timestamp;
 use saka_core::vocab::{InboxKind, InboxState, InboxSubject};
@@ -57,6 +57,7 @@ pub struct InboxItem {
     pub draft_path: Option<String>,
     pub params: Value,
     pub action: InboxAction,
+    pub assignee_user_id: Option<UserId>,
     pub opened_at: Timestamp,
     pub closed_at: Option<Timestamp>,
 }
@@ -115,6 +116,7 @@ fn item_row(row: &Row<'_>) -> Result<InboxItem> {
             kind: serde_json::from_value(action.get("kind").cloned().unwrap_or(Value::Null))?,
             params: action.get("params").cloned().unwrap_or(Value::Null),
         },
+        assignee_user_id: opt_uuid(row, "assignee_user_id")?.map(UserId),
         opened_at: ts(row, "opened_at")?,
         closed_at: opt_ts(row, "closed_at")?,
     })

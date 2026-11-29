@@ -58,4 +58,5 @@ id_type!(
     IssueIntakeId,
     DeploymentId,
     IncidentId,
+    UserId,
 );

@@ -601,3 +601,50 @@ fn no_session_cookie_or_ceremony_secret_reaches_the_logs_events_actions_or_error
         );
     }
 }
+
+#[test]
+fn disabling_a_user_mid_login_ceremony_returns_user_disabled_at_finish() {
+    let g = gate();
+    let mut laptop = token(41);
+    let _ = g.first_passkey(&mut laptop);
+
+    let ceremony = g.login_ceremony();
+    let credential = laptop.get(&ceremony["options"]);
+
+    g.sim
+        .engine()
+        .store()
+        .transact(|tx| {
+            tx.execute(
+                "UPDATE user SET disabled_at = created_at + 1 WHERE id = ?1",
+                [saka_core::identity::FIRST_OWNER_ID.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let r = g.login_finish(&ceremony["ceremony_id"], credential);
+    problem(&r, StatusCode::FORBIDDEN, "user_disabled");
+}
+
+#[test]
+fn a_signed_in_session_cannot_submit_a_pairing_code_to_register_start() {
+    let g = gate();
+    let mut laptop = token(42);
+    let (_, cookie) = g.first_passkey(&mut laptop);
+    let passkey_code = g.pairing_code(&g.cli_token(), "passkey", "p-signed-in");
+
+    let refused = g.send(
+        post(
+            "/api/v1/auth/passkeys/register/start",
+            json!({ "name": "Phone", "code": passkey_code }),
+        )
+        .header("cookie", &cookie)
+        .header("origin", ORIGIN),
+    );
+    problem(&refused, StatusCode::BAD_REQUEST, "pairing_code_invalid");
+
+    let mut phone = token(43);
+    let ok = g.register(&mut phone, Some(&passkey_code), None, "Phone");
+    assert_eq!(ok.status, StatusCode::CREATED, "{}", ok.text);
+}

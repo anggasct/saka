@@ -196,6 +196,12 @@ pub struct Batch {
     pub removed_user_links: Vec<saka_core::ids::UserLinkId>,
     pub project_authorships: Vec<crate::authorship::ProjectAuthorshipRow>,
     pub inbox_dismissals: Vec<crate::inbox::InboxDismissal>,
+    pub new_users: Vec<saka_core::identity::User>,
+    pub updated_users: Vec<saka_core::identity::User>,
+    pub disabled_users: Vec<saka_core::ids::UserId>,
+    pub enabled_users: Vec<saka_core::ids::UserId>,
+    pub project_members: Vec<saka_core::identity::ProjectMember>,
+    pub removed_project_members: Vec<(ProjectId, saka_core::ids::UserId)>,
     pub new_devices: Vec<crate::identity::NewDevice>,
     pub revoked_devices: Vec<saka_core::ids::DeviceId>,
     pub new_pairings: Vec<crate::identity::NewPairing>,
@@ -492,6 +498,24 @@ pub(crate) fn write(
     }
     for delivery in &b.incident_deliveries {
         crate::incident::upsert_delivery(tx, delivery)?;
+    }
+    for u in &b.new_users {
+        crate::identity::insert_user(tx, u)?;
+    }
+    for u in &b.updated_users {
+        crate::identity::update_user(tx, u)?;
+    }
+    for id in &b.disabled_users {
+        crate::identity::disable_user(tx, *id, b.now)?;
+    }
+    for id in &b.enabled_users {
+        crate::identity::enable_user(tx, *id, b.now)?;
+    }
+    for m in &b.project_members {
+        crate::identity::upsert_project_member(tx, m)?;
+    }
+    for (project_id, user_id) in &b.removed_project_members {
+        crate::identity::remove_project_member(tx, *project_id, *user_id)?;
     }
     for p in &b.new_pairings {
         crate::identity::insert_pairing(tx, p, b.now)?;

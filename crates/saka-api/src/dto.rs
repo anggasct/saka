@@ -4889,12 +4889,15 @@ impl From<PairingPurpose> for saka_core::vocab::PairingPurpose {
     }
 }
 
-impl From<saka_core::vocab::PairingPurpose> for PairingPurpose {
-    fn from(p: saka_core::vocab::PairingPurpose) -> PairingPurpose {
+impl TryFrom<saka_core::vocab::PairingPurpose> for PairingPurpose {
+    type Error = ();
+
+    fn try_from(p: saka_core::vocab::PairingPurpose) -> Result<PairingPurpose, ()> {
         match p {
-            saka_core::vocab::PairingPurpose::Setup => PairingPurpose::Setup,
-            saka_core::vocab::PairingPurpose::Passkey => PairingPurpose::Passkey,
-            saka_core::vocab::PairingPurpose::Token => PairingPurpose::Token,
+            saka_core::vocab::PairingPurpose::Setup => Ok(PairingPurpose::Setup),
+            saka_core::vocab::PairingPurpose::Passkey => Ok(PairingPurpose::Passkey),
+            saka_core::vocab::PairingPurpose::Token => Ok(PairingPurpose::Token),
+            saka_core::vocab::PairingPurpose::Invite => Err(()),
         }
     }
 }
@@ -4928,13 +4931,13 @@ pub struct PairingCreated {
 }
 
 impl PairingCreated {
-    pub fn from_core(p: &saka_core::identity::Pairing) -> PairingCreated {
-        PairingCreated {
+    pub fn from_core(p: &saka_core::identity::Pairing) -> Option<PairingCreated> {
+        Some(PairingCreated {
             id: p.id.0,
-            purpose: p.purpose.into(),
+            purpose: p.purpose.try_into().ok()?,
             expires_at: time(p.expires_at),
             code: None,
-        }
+        })
     }
 }
 

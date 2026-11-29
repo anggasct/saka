@@ -4,10 +4,10 @@
     reason = "tests fail loudly on a broken setup"
 )]
 
-use saka_core::identity::{Device, Pairing};
-use saka_core::ids::{DeviceId, PairingId};
+use saka_core::identity::{Device, FIRST_OWNER_ID, InvitePayload, Pairing, ProjectMember, User};
+use saka_core::ids::{DeviceId, PairingId, ProjectId, UserId};
 use saka_core::time::Timestamp;
-use saka_core::vocab::{DeviceKind, PairingPurpose};
+use saka_core::vocab::{DeviceKind, InstanceRole, PairingPurpose, ProjectRole};
 use saka_store::identity::{self, NewDevice, NewPairing};
 use saka_store::{Batch, Store};
 use uuid::Uuid;
@@ -29,6 +29,7 @@ fn device(n: u128, kind: DeviceKind, hash: &str) -> NewDevice {
     NewDevice {
         device: Device {
             id: DeviceId(Uuid::from_u128(n)),
+            user_id: FIRST_OWNER_ID,
             name: format!("device {n}"),
             kind,
             created_at: NOW,
@@ -44,6 +45,13 @@ fn pairing(n: u128, purpose: PairingPurpose, hash: &str, ttl: i64) -> NewPairing
         pairing: Pairing {
             id: PairingId(Uuid::from_u128(n)),
             purpose,
+            target_user_id: (purpose != PairingPurpose::Invite).then_some(FIRST_OWNER_ID),
+            invite_payload: (purpose == PairingPurpose::Invite).then(|| InvitePayload {
+                handle: format!("user-{n}"),
+                display_name: format!("User {n}"),
+                instance_role: InstanceRole::Member,
+                projects: vec![],
+            }),
             created_by: "operator:local".into(),
             created_at: NOW,
             expires_at: Timestamp(NOW.0 + ttl),
@@ -111,7 +119,7 @@ fn reissuing_the_local_cli_token_keeps_the_device_and_drops_the_old_hash() {
     let (_dir, store) = store();
     assert!(
         store
-            .transact(|tx| identity::reissue_local_cli(tx, "h2", NOW))
+            .transact(|tx| identity::reissue_local_cli(tx, FIRST_OWNER_ID, "h2", NOW))
             .unwrap()
             .is_none()
     );
@@ -119,7 +127,7 @@ fn reissuing_the_local_cli_token_keeps_the_device_and_drops_the_old_hash() {
         b.new_devices.push(device(1, DeviceKind::LocalCli, "h1"))
     });
     let id = store
-        .transact(|tx| identity::reissue_local_cli(tx, "h2", NOW))
+        .transact(|tx| identity::reissue_local_cli(tx, FIRST_OWNER_ID, "h2", NOW))
         .unwrap();
     assert_eq!(id, Some(DeviceId(Uuid::from_u128(1))));
     assert!(
@@ -272,8 +280,9 @@ fn setup_is_required_until_a_passkey_exists() {
     store
         .transact(|tx| {
             tx.execute(
-                "INSERT INTO credential (id, name, passkey, created_at) VALUES ('00000000-0000-0000-0000-00000000000c', 'Laptop', '{}', 1)",
-                [],
+                "INSERT INTO credential (id, user_id, name, passkey, created_at)
+                 VALUES ('00000000-0000-0000-0000-00000000000c', ?1, 'Laptop', '{}', 1)",
+                [FIRST_OWNER_ID.to_string()],
             )?;
             Ok(())
         })
@@ -289,6 +298,7 @@ fn credential(n: u128) -> identity::NewCredential {
     identity::NewCredential {
         credential: saka_core::identity::Credential {
             id: saka_core::ids::CredentialId(Uuid::from_u128(n)),
+            user_id: FIRST_OWNER_ID,
             name: format!("key {n}"),
             created_at: NOW,
             last_used_at: None,
@@ -411,4 +421,223 @@ fn peeking_a_code_does_not_spend_it_but_a_miss_still_counts() {
         assert!(peek("wrong").is_none());
     }
     assert!(peek("c2").is_none(), "five misses void the live codes");
+}
+
+#[test]
+fn wrong_guesses_do_not_burn_other_live_invites_while_per_code_failures_do() {
+    let (_dir, store) = store();
+    commit(&store, |b| {
+        b.new_pairings
+            .push(pairing(10, PairingPurpose::Invite, "inv1", 300_000));
+        b.new_pairings
+            .push(pairing(11, PairingPurpose::Invite, "inv2", 300_000));
+    });
+    let claim = |hash: &str| {
+        store
+            .transact(|tx| {
+                identity::claim_pairing(tx, hash, &[PairingPurpose::Invite], Timestamp(NOW.0 + 1))
+            })
+            .unwrap()
+    };
+    for _ in 0..5 {
+        assert!(claim("wrong-guess").is_none());
+    }
+    assert!(claim("inv1").is_some());
+    for _ in 0..5 {
+        store
+            .transact(|tx| identity::record_pairing_failure(tx, PairingId(Uuid::from_u128(11))))
+            .unwrap();
+    }
+    assert!(claim("inv2").is_none());
+}
+
+#[test]
+fn disabling_a_user_revokes_sessions_devices_and_live_pairings_and_hides_passkeys() {
+    let (_dir, store) = store();
+    let alice = UserId(Uuid::from_u128(50));
+    let mut alice_cred = credential(51);
+    alice_cred.credential.user_id = alice;
+    let mut alice_dev = device(52, DeviceKind::Client, "alice-dev-hash");
+    alice_dev.device.user_id = alice;
+    let mut alice_pairing = pairing(53, PairingPurpose::Token, "alice-pair-hash", 300_000);
+    alice_pairing.pairing.target_user_id = Some(alice);
+
+    commit(&store, |b| {
+        b.new_users.push(User {
+            id: alice,
+            handle: "alice".into(),
+            display_name: "Alice".into(),
+            instance_role: InstanceRole::Member,
+            disabled_at: None,
+            created_at: NOW,
+            updated_at: NOW,
+        });
+        b.new_credentials.push(alice_cred);
+        b.new_sessions.push(session(54, 51, "alice-sess", 10_000));
+        b.new_devices.push(alice_dev);
+        b.new_pairings.push(alice_pairing);
+    });
+
+    assert_eq!(store.read(identity::active_passkeys).unwrap().len(), 1);
+    assert!(
+        store
+            .read(|c| identity::session_by_token(c, "alice-sess", NOW))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .read(|c| identity::device_by_token(c, "alice-dev-hash"))
+            .unwrap()
+            .is_some()
+    );
+
+    commit(&store, |b| {
+        b.disabled_users.push(alice);
+    });
+
+    assert_eq!(store.read(identity::active_passkeys).unwrap().len(), 0);
+    assert!(
+        store
+            .read(|c| identity::session_by_token(c, "alice-sess", NOW))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .read(|c| identity::device_by_token(c, "alice-dev-hash"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .transact(|tx| identity::claim_pairing(
+                tx,
+                "alice-pair-hash",
+                &[PairingPurpose::Token],
+                Timestamp(NOW.0 + 1)
+            ))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .read(|c| identity::user(c, alice))
+            .unwrap()
+            .unwrap()
+            .disabled_at
+            .is_some()
+    );
+
+    commit(&store, |b| {
+        b.enabled_users.push(alice);
+    });
+    assert!(
+        store
+            .read(|c| identity::user(c, alice))
+            .unwrap()
+            .unwrap()
+            .disabled_at
+            .is_none()
+    );
+}
+
+#[test]
+fn project_memberships_and_handle_uniqueness_round_trip() {
+    let (_dir, store) = store();
+    let project_id = ProjectId(Uuid::from_u128(70));
+    let bob = UserId(Uuid::from_u128(71));
+    store
+        .transact(|tx| {
+            tx.execute(
+                "INSERT INTO repo (id, integration_id, provider, full_name, url, default_branch, created_at, updated_at)
+                 VALUES ('00000000-0000-0000-0000-000000000069', 'github', 'github', 'acme/app', 'https://github.com/acme/app', 'main', 1, 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO project (id, name, workspace_repo_id, project_path, base_branch, config_commit, created_at, updated_at)
+                 VALUES (?1, 'app', '00000000-0000-0000-0000-000000000069', 'docs', 'main', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 1)",
+                [project_id.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    commit(&store, |b| {
+        b.new_users.push(User {
+            id: bob,
+            handle: "bob".into(),
+            display_name: "Bob".into(),
+            instance_role: InstanceRole::Member,
+            disabled_at: None,
+            created_at: NOW,
+            updated_at: NOW,
+        });
+        b.new_pairings
+            .push(pairing(72, PairingPurpose::Invite, "inv-carol", 300_000));
+        b.project_members.push(ProjectMember {
+            project_id,
+            user_id: bob,
+            role: ProjectRole::Developer,
+            added_by: "operator:local".into(),
+            created_at: NOW,
+            updated_at: NOW,
+        });
+    });
+
+    assert_eq!(
+        store
+            .read(|c| identity::project_role(c, project_id, bob))
+            .unwrap(),
+        Some(ProjectRole::Developer)
+    );
+    assert_eq!(
+        store
+            .read(|c| identity::user_memberships(c, bob))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        store
+            .read(|c| identity::user_handle_taken(c, "bob", NOW))
+            .unwrap()
+    );
+    assert!(
+        store
+            .read(|c| identity::user_handle_taken(c, "user-72", NOW))
+            .unwrap()
+    );
+    assert!(
+        !store
+            .read(|c| identity::user_handle_taken(c, "free-handle", NOW))
+            .unwrap()
+    );
+
+    commit(&store, |b| {
+        b.project_members.push(ProjectMember {
+            project_id,
+            user_id: bob,
+            role: ProjectRole::Architect,
+            added_by: "operator:local".into(),
+            created_at: NOW,
+            updated_at: Timestamp(NOW.0 + 10),
+        });
+    });
+    assert_eq!(
+        store
+            .read(|c| identity::project_role(c, project_id, bob))
+            .unwrap(),
+        Some(ProjectRole::Architect)
+    );
+
+    commit(&store, |b| {
+        b.removed_project_members.push((project_id, bob));
+    });
+    assert_eq!(
+        store
+            .read(|c| identity::project_role(c, project_id, bob))
+            .unwrap(),
+        None
+    );
 }

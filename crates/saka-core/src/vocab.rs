@@ -58,8 +58,10 @@ macro_rules! vocab_default {
     };
 }
 
-vocab!(PairingPurpose { Setup => "setup", Passkey => "passkey", Token => "token" });
+vocab!(PairingPurpose { Setup => "setup", Passkey => "passkey", Token => "token", Invite => "invite" });
 vocab!(DeviceKind { LocalCli => "local_cli", Client => "client" });
+vocab!(InstanceRole { Owner => "owner", Member => "member" });
+vocab!(ProjectRole { Architect => "architect", Developer => "developer", Viewer => "viewer" });
 vocab!(SpecState { Draft => "draft", Ready => "ready", Approved => "approved", Shipped => "shipped", Withdrawn => "withdrawn" });
 vocab!(SpecOrigin { Manual => "manual", Architect => "architect", Intake => "intake", Quick => "quick" });
 vocab!(WorkKind default Feature { Feature => "feature", Bugfix => "bugfix", Refactor => "refactor", Chore => "chore", SecurityPatch => "security_patch" });

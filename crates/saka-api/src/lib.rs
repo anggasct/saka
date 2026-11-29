@@ -1,5 +1,6 @@
 mod auth;
 mod auth_routes;
+pub mod authz;
 mod cors;
 pub mod dto;
 mod guard;

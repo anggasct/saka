@@ -1,4 +1,4 @@
-use saka_core::ids::PermissionRequestId;
+use saka_core::ids::{PermissionRequestId, ProjectId};
 use saka_core::model::{RunOwner, SessionActivity};
 use saka_core::session::SessionInput;
 use saka_core::time::Timestamp;
@@ -15,6 +15,7 @@ pub(crate) fn cut(text: &str) -> String {
 
 pub(crate) fn activity(
     event: &RunnerEvent,
+    project_id: ProjectId,
     owner: RunOwner,
     permission: Option<(PermissionRequestId, &str, &str)>,
 ) -> Option<SessionActivity> {
@@ -84,6 +85,7 @@ pub(crate) fn activity(
     Some(SessionActivity {
         session_id: event.session_id,
         offset: event.offset,
+        project_id: Some(project_id),
         owner,
         at: event.at,
         kind: kind.to_string(),
@@ -185,8 +187,14 @@ mod tests {
             work_item_id: saka_core::ids::WorkItemId(Uuid::from_u128(2)),
             stage_run_id: saka_core::ids::StageRunId(Uuid::from_u128(5)),
         };
+        let project_id = ProjectId(Uuid::from_u128(99));
         let perm = PermissionRequestId(Uuid::from_u128(3));
-        let row = |kind, p| activity(&event(kind), owner, p).map(|a| (a.kind, a.summary, a.data));
+        let row = |kind, p| {
+            activity(&event(kind), project_id, owner, p).map(|a| {
+                assert_eq!(a.project_id, Some(project_id));
+                (a.kind, a.summary, a.data)
+            })
+        };
         let act = |category: &str, summary: &str, tool: Option<&str>, is_error: Option<bool>| {
             RunnerEventKind::Activity {
                 category: category.into(),

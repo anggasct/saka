@@ -1,5 +1,5 @@
 use saka_core::draft::DraftInput;
-use saka_core::ids::{PermissionRequestId, RepoId};
+use saka_core::ids::{PermissionRequestId, ProjectId, RepoId};
 use saka_core::model::{Draft, Environment, PermissionRequest, RunOwner, Session, Task};
 use saka_core::policy::{Effect, ToolRequest};
 use saka_core::session::SessionInput;
@@ -33,6 +33,13 @@ impl Run {
         match self {
             Run::Task(t) => t.session.as_ref(),
             Run::Draft(d) => d.session.as_ref(),
+        }
+    }
+
+    fn project_id(&self) -> ProjectId {
+        match self {
+            Run::Task(t) => t.item.project_id,
+            Run::Draft(d) => d.draft.project_id,
         }
     }
 
@@ -162,6 +169,7 @@ impl Engine {
         };
         let row = timeline::activity(
             &event,
+            run.project_id(),
             session.owner,
             permission
                 .as_ref()

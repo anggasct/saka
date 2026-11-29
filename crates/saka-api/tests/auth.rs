@@ -511,6 +511,54 @@ fn a_post_with_a_cookie_needs_a_listed_origin_and_a_bearer_post_does_not() {
 }
 
 #[test]
+fn put_patch_and_delete_with_a_cookie_enforce_origin_csrf_while_bearer_skips_it() {
+    let g = gate();
+    let token = g.cli_token();
+    let cookie = "saka_session=sss_abc";
+    let path = "/api/v1/projects/00000000-0000-4000-8000-000000000001/secrets/API_KEY";
+    for method in [
+        axum::http::Method::PUT,
+        axum::http::Method::PATCH,
+        axum::http::Method::DELETE,
+    ] {
+        let mut no_origin = post(path, json!({})).header("cookie", cookie);
+        no_origin.method = method.clone();
+        problem(
+            &g.send(no_origin),
+            StatusCode::FORBIDDEN,
+            "origin_not_allowed",
+        );
+
+        let mut evil_origin = post(path, json!({}))
+            .header("cookie", cookie)
+            .header("origin", "https://evil.example.net");
+        evil_origin.method = method.clone();
+        problem(
+            &g.send(evil_origin),
+            StatusCode::FORBIDDEN,
+            "origin_not_allowed",
+        );
+
+        let mut good_origin = post(path, json!({}))
+            .header("cookie", cookie)
+            .header("origin", ORIGIN);
+        good_origin.method = method.clone();
+        problem(
+            &g.send(good_origin),
+            StatusCode::UNAUTHORIZED,
+            "auth_invalid",
+        );
+
+        let mut bearer_evil_origin = post(path, json!({}))
+            .bearer(&token)
+            .header("origin", "https://evil.example.net");
+        bearer_evil_origin.method = method;
+        let reply = g.send(bearer_evil_origin);
+        assert_ne!(reply.status, StatusCode::FORBIDDEN, "{}", reply.text);
+    }
+}
+
+#[test]
 fn metrics_need_a_credential_with_auth_on() {
     let g = gate();
     problem(

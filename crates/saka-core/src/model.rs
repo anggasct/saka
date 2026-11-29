@@ -391,6 +391,7 @@ pub struct UsageRecord {
 pub struct SessionActivity {
     pub session_id: SessionId,
     pub offset: u64,
+    pub project_id: Option<ProjectId>,
     pub owner: RunOwner,
     pub at: Timestamp,
     pub kind: String,

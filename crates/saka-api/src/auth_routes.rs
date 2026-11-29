@@ -89,9 +89,13 @@ pub async fn create_pairing(
         return ApiError::new(StatusCode::FORBIDDEN, "setup_code_host_only", json!({}))
             .into_response();
     }
+    let target_user_id = caller.0.as_ref().map(|p| p.user_id);
     let engine = tri!(s.engine().cloned());
     let respond = |p: Produced<'_>| match p {
-        Produced::Pairing(v) => reply(StatusCode::CREATED, &dto::PairingCreated::from_core(v)),
+        Produced::Pairing(v) => match dto::PairingCreated::from_core(v) {
+            Some(created) => reply(StatusCode::CREATED, &created),
+            None => unexpected(),
+        },
         _ => unexpected(),
     };
     let m = Mutation {
@@ -113,7 +117,7 @@ pub async fn create_pairing(
         slot,
         |cause, action| async move {
             let issued = engine
-                .create_pairing(purpose, &cause, Some(&action))
+                .create_pairing(purpose, target_user_id, &cause, Some(&action))
                 .map_err(|e| (e, None))?;
             if let Ok(mut held) = slot.lock() {
                 let mut fields = Map::new();
@@ -282,23 +286,33 @@ pub async fn register_start(
     if !saka_core::identity::name_valid(&req.name) {
         return ApiError::validation("name", "invalid").into_response();
     }
-    let signed_in = caller.0.as_ref().is_some_and(|p| p.session.is_some());
-    let code = match (&req.code, signed_in) {
-        (_, true) => None,
-        (Some(code), false) => {
+    let signed_in_user = caller
+        .0
+        .as_ref()
+        .filter(|p| p.session.is_some())
+        .map(|p| p.user_id);
+    let code = match (&req.code, signed_in_user) {
+        (None, Some(_)) => None,
+        (Some(_), Some(_)) => {
+            return ApiError::from(saka_engine::EngineError::Rejected(
+                saka_core::rejection::Rejection::PairingCodeInvalid,
+            ))
+            .into_response();
+        }
+        (Some(code), None) => {
             tri!(
                 engine.check_pairing_code(code, &[PairingPurpose::Setup, PairingPurpose::Passkey])
             );
             Some(saka_core::secret::SecretText::new(code.clone()))
         }
-        (None, false) => {
+        (None, None) => {
             return ApiError::from(saka_engine::EngineError::Rejected(
                 saka_core::rejection::Rejection::PairingCodeInvalid,
             ))
             .into_response();
         }
     };
-    let existing = parse_passkeys(tri!(engine.passkeys()));
+    let existing = parse_passkeys(tri!(engine.unrevoked_passkeys()));
     let exclude = existing
         .iter()
         .map(|(_, p)| p.cred_id().clone())
@@ -322,6 +336,7 @@ pub async fn register_start(
             state: Box::new(state),
             name: req.name,
             code,
+            user_id: signed_in_user,
         },
         engine.now().0,
     );
@@ -345,8 +360,12 @@ pub async fn register_finish(State(s): State<AppState>, raw: Bytes) -> Response 
     };
     let req: dto::CeremonyFinishBody = tri!(body(&raw));
     let engine = tri!(s.engine());
-    let Some(CeremonyKind::Register { state, name, code }) =
-        auth.finish(&req.ceremony_id, engine.now().0)
+    let Some(CeremonyKind::Register {
+        state,
+        name,
+        code,
+        user_id,
+    }) = auth.finish(&req.ceremony_id, engine.now().0)
     else {
         return refusal(StatusCode::BAD_REQUEST, "ceremony_invalid");
     };
@@ -360,7 +379,7 @@ pub async fn register_finish(State(s): State<AppState>, raw: Bytes) -> Response 
     else {
         return refusal(StatusCode::BAD_REQUEST, "passkey_rejected");
     };
-    let known = parse_passkeys(tri!(engine.passkeys()));
+    let known = parse_passkeys(tri!(engine.unrevoked_passkeys()));
     if known.iter().any(|(_, p)| p.cred_id() == passkey.cred_id()) {
         return refusal(StatusCode::BAD_REQUEST, "passkey_rejected");
     }
@@ -372,6 +391,7 @@ pub async fn register_finish(State(s): State<AppState>, raw: Bytes) -> Response 
         &name,
         &stored,
         code.as_ref().map(saka_core::secret::SecretText::expose),
+        user_id,
         session_ttl_ms(auth),
         correlation_id,
     ));
@@ -448,7 +468,7 @@ pub async fn login_finish(State(s): State<AppState>, raw: Bytes) -> Response {
     else {
         return invalid();
     };
-    let mut known = parse_passkeys(tri!(engine.passkeys()));
+    let mut known = parse_passkeys(tri!(engine.unrevoked_passkeys()));
     let Some((credential_id, passkey)) = known
         .iter_mut()
         .find(|(_, p)| p.cred_id() == result.cred_id())
@@ -466,6 +486,11 @@ pub async fn login_finish(State(s): State<AppState>, raw: Bytes) -> Response {
         correlation_id,
     ) {
         Ok(session) => session,
+        Err(
+            e @ saka_engine::EngineError::Rejected(saka_core::rejection::Rejection::UserDisabled),
+        ) => {
+            return ApiError::from(e).into_response();
+        }
         Err(saka_engine::EngineError::Rejected(_)) => return invalid(),
         Err(e) => return ApiError::from(e).into_response(),
     };

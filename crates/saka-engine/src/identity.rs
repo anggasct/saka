@@ -1,13 +1,15 @@
 use saka_core::event::Event;
+pub use saka_core::identity::Principal;
 use saka_core::identity::{
-    Actor, Credential, DEVICE_TOKEN_PREFIX, Device, Pairing, SECRET_BYTES, SESSION_TOKEN_PREFIX,
-    TOUCH_INTERVAL_MS, name_valid, normalize_code, pairing_code, secret_token, token_shape_valid,
+    Actor, Credential, DEVICE_TOKEN_PREFIX, Device, Pairing, ProjectMember, SECRET_BYTES,
+    SESSION_TOKEN_PREFIX, TOUCH_INTERVAL_MS, User, name_valid, normalize_code, pairing_code,
+    secret_token, token_shape_valid,
 };
-use saka_core::ids::{CredentialId, DeviceId, LoginSessionId, PairingId};
+use saka_core::ids::{CredentialId, DeviceId, LoginSessionId, PairingId, ProjectId, UserId};
 use saka_core::rejection::Rejection;
 use saka_core::secret::SecretText;
 use saka_core::time::Timestamp;
-use saka_core::vocab::{DeviceKind, PairingPurpose};
+use saka_core::vocab::{DeviceKind, PairingPurpose, ProjectRole};
 use saka_store::Batch;
 use saka_store::identity::{
     self as rows, CredentialLogin, NewCredential, NewDevice, NewPairing, NewSession,
@@ -19,13 +21,6 @@ use crate::action::{Action, Produced};
 use crate::{Cause, Engine, EngineError, Result};
 
 const LOCAL_CLI_NAME: &str = "Local CLI";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Principal {
-    pub actor: Actor,
-    pub device_kind: Option<DeviceKind>,
-    pub session: Option<LoginSessionId>,
-}
 
 #[derive(Debug, Clone)]
 pub struct SessionIssued {
@@ -74,43 +69,83 @@ impl Engine {
         Ok(SecretText::new(secret_token(DEVICE_TOKEN_PREFIX, &entropy)))
     }
 
+    fn require_active_user(&self, user_id: UserId) -> Result<User> {
+        let user = self
+            .store
+            .read(|c| rows::user(c, user_id))?
+            .ok_or(EngineError::Rejected(Rejection::NotFound))?;
+        if user.disabled_at.is_some() {
+            return Err(EngineError::Rejected(Rejection::UserDisabled));
+        }
+        Ok(user)
+    }
+
+    pub fn first_owner_id(&self) -> Result<UserId> {
+        self.store
+            .read(rows::first_owner_id)?
+            .ok_or_else(|| EngineError::Internal("no active owner user".into()))
+    }
+
+    pub fn user(&self, id: UserId) -> Result<Option<User>> {
+        Ok(self.store.read(|c| rows::user(c, id))?)
+    }
+
+    pub fn project_role(
+        &self,
+        project_id: ProjectId,
+        user_id: UserId,
+    ) -> Result<Option<ProjectRole>> {
+        Ok(self
+            .store
+            .read(|c| rows::project_role(c, project_id, user_id))?)
+    }
+
+    pub fn user_memberships(&self, user_id: UserId) -> Result<Vec<ProjectMember>> {
+        Ok(self.store.read(|c| rows::user_memberships(c, user_id))?)
+    }
+
     pub fn authenticate_token(&self, token: &str) -> Result<Option<Principal>> {
         if !token_shape_valid(DEVICE_TOKEN_PREFIX, token) {
             return Ok(None);
         }
         let hash = digest(token);
-        let Some(device) = self.store.read(|c| rows::device_by_token(c, &hash))? else {
+        let Some(auth) = self.store.read(|c| rows::device_auth_by_token(c, &hash))? else {
             return Ok(None);
         };
         let now = self.now();
-        let stale = device
+        let stale = auth
+            .device
             .last_used_at
             .is_none_or(|t| now.0.saturating_sub(t.0) >= TOUCH_INTERVAL_MS);
         if stale {
             self.store
-                .transact(|tx| rows::touch_device(tx, device.id, now))?;
+                .transact(|tx| rows::touch_device(tx, auth.device.id, now))?;
         }
         Ok(Some(Principal {
-            actor: Actor::Device(device.id),
-            device_kind: Some(device.kind),
+            user_id: auth.device.user_id,
+            instance_role: auth.instance_role,
+            actor: Actor::Device(auth.device.id),
+            device_kind: Some(auth.device.kind),
             session: None,
         }))
     }
 
     pub fn issue_local_cli_token(&self) -> Result<SecretText> {
         let _guard = self.locked()?;
+        let owner_id = self.first_owner_id()?;
         let token = self.device_token()?;
         let hash = digest(token.expose());
         let now = self.now();
         let reissued = self
             .store
-            .transact(|tx| rows::reissue_local_cli(tx, &hash, now))?;
+            .transact(|tx| rows::reissue_local_cli(tx, owner_id, &hash, now))?;
         if reissued.is_some() {
             return Ok(token);
         }
         let id = DeviceId(self.new_id());
         let device = Device {
             id,
+            user_id: owner_id,
             name: LOCAL_CLI_NAME.to_string(),
             kind: DeviceKind::LocalCli,
             created_at: now,
@@ -137,18 +172,32 @@ impl Engine {
     pub fn create_pairing(
         &self,
         purpose: PairingPurpose,
+        target_user_id: Option<UserId>,
         cause: &Cause,
         action: Option<&Action<'_>>,
     ) -> Result<PairingIssued> {
         let _guard = self.locked()?;
         let now = self.now();
+        let target_user = match (purpose, target_user_id) {
+            (PairingPurpose::Setup, _) => Some(self.first_owner_id()?),
+            (PairingPurpose::Passkey | PairingPurpose::Token, Some(uid)) => {
+                self.require_active_user(uid)?;
+                Some(uid)
+            }
+            (PairingPurpose::Passkey | PairingPurpose::Token, None) => Some(self.first_owner_id()?),
+            (PairingPurpose::Invite, _) => {
+                return Err(EngineError::Rejected(Rejection::PairingCodeInvalid));
+            }
+        };
         let code = SecretText::new(pairing_code(&self.random()?));
         let pairing = Pairing {
             id: PairingId(self.new_id()),
             purpose,
+            target_user_id: target_user,
+            invite_payload: None,
             created_by: cause.actor.clone(),
             created_at: now,
-            expires_at: saka_core::time::Timestamp(now.0 + purpose.ttl_ms()),
+            expires_at: Timestamp(now.0 + purpose.ttl_ms()),
         };
         let event = Event::PairingCreated {
             pairing_id: pairing.id,
@@ -197,10 +246,16 @@ impl Engine {
         }
         let claimed = self.claim_pairing(code, &[PairingPurpose::Token])?;
         let _guard = self.locked()?;
+        let user_id = match claimed.target_user_id {
+            Some(uid) => uid,
+            None => self.first_owner_id()?,
+        };
+        self.require_active_user(user_id)?;
         let now = self.now();
         let token = self.device_token()?;
         let device = Device {
             id: DeviceId(self.new_id()),
+            user_id,
             name: name.to_string(),
             kind: DeviceKind::Client,
             created_at: now,
@@ -293,6 +348,8 @@ impl Engine {
             .store
             .read(|c| rows::session_by_token(c, &hash, now))?
             .map(|hit| Principal {
+                user_id: hit.user_id,
+                instance_role: hit.instance_role,
                 actor: Actor::Passkey(hit.credential_id),
                 device_kind: None,
                 session: Some(hit.id),
@@ -311,14 +368,30 @@ impl Engine {
             .collect()
     }
 
+    pub fn unrevoked_passkeys(&self) -> Result<Vec<(CredentialId, serde_json::Value)>> {
+        self.store
+            .read(rows::unrevoked_passkeys)?
+            .into_iter()
+            .map(|(id, json)| {
+                serde_json::from_str(&json)
+                    .map(|value| (id, value))
+                    .map_err(|_| EngineError::Internal("stored passkey is not json".into()))
+            })
+            .collect()
+    }
+
     pub fn check_pairing_code(&self, code: &str, purposes: &[PairingPurpose]) -> Result<()> {
         let _guard = self.locked()?;
         let now = self.now();
         let hash = digest(&normalize_code(code).unwrap_or_else(|| code.to_string()));
-        self.store
+        let claimed = self
+            .store
             .transact(|tx| rows::peek_pairing(tx, &hash, purposes, now))?
-            .map(|_| ())
-            .ok_or(EngineError::Rejected(Rejection::PairingCodeInvalid))
+            .ok_or(EngineError::Rejected(Rejection::PairingCodeInvalid))?;
+        if let Some(uid) = claimed.target_user_id {
+            self.require_active_user(uid)?;
+        }
+        Ok(())
     }
 
     fn open_session(
@@ -363,6 +436,7 @@ impl Engine {
         name: &str,
         passkey: &serde_json::Value,
         code: Option<&str>,
+        target_user_id: Option<UserId>,
         ttl_ms: i64,
         correlation_id: Uuid,
     ) -> Result<Registered> {
@@ -372,17 +446,23 @@ impl Engine {
                 code: "invalid".into(),
             });
         }
-        let pairing_id = match code {
-            Some(code) => Some(
-                self.claim_pairing(code, &[PairingPurpose::Setup, PairingPurpose::Passkey])?
-                    .id,
-            ),
+        let claimed = match code {
+            Some(code) => {
+                Some(self.claim_pairing(code, &[PairingPurpose::Setup, PairingPurpose::Passkey])?)
+            }
             None => None,
         };
+        let pairing_id = claimed.as_ref().map(|c| c.id);
         let _guard = self.locked()?;
+        let user_id = match claimed.and_then(|c| c.target_user_id).or(target_user_id) {
+            Some(uid) => uid,
+            None => self.first_owner_id()?,
+        };
+        self.require_active_user(user_id)?;
         let now = self.now();
         let credential = Credential {
             id: CredentialId(self.new_id()),
+            user_id,
             name: name.to_string(),
             created_at: now,
             last_used_at: None,
@@ -421,13 +501,14 @@ impl Engine {
     ) -> Result<SessionIssued> {
         let _guard = self.locked()?;
         let now = self.now();
-        let active = self
+        let cred = self
             .store
             .read(|c| rows::credential(c, credential_id))?
-            .is_some_and(|c| c.revoked_at.is_none());
-        if !active {
+            .ok_or(EngineError::Rejected(Rejection::NotFound))?;
+        if cred.revoked_at.is_some() {
             return Err(EngineError::Rejected(Rejection::NotFound));
         }
+        self.require_active_user(cred.user_id)?;
         let mut batch = Batch::new(now);
         batch.credential_logins.push(CredentialLogin {
             id: credential_id,

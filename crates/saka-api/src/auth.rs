@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use saka_core::identity::OriginParts;
+use saka_core::ids::UserId;
 use saka_core::secret::SecretText;
 use saka_engine::Principal;
 use serde_json::json;
@@ -51,6 +52,7 @@ pub(crate) enum CeremonyKind {
         state: Box<PasskeyRegistration>,
         name: String,
         code: Option<SecretText>,
+        user_id: Option<UserId>,
     },
     Login {
         state: Box<PasskeyAuthentication>,
@@ -363,6 +365,13 @@ fn refusal(status: StatusCode, code: &str) -> ApiError {
     ApiError::new(status, code, json!({}))
 }
 
+pub(crate) fn is_mutating(method: &Method) -> bool {
+    matches!(
+        *method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    )
+}
+
 pub(crate) fn admit(
     state: &AppState,
     auth: &Authenticator,
@@ -377,7 +386,7 @@ pub(crate) fn admit(
         return Err(refusal(StatusCode::FORBIDDEN, "host_not_allowed"));
     }
     let presented = presented(headers);
-    if req.method() == Method::POST
+    if is_mutating(req.method())
         && !matches!(presented, Presented::Bearer(_) | Presented::Malformed)
     {
         let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());

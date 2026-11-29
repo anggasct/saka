@@ -101,6 +101,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (52, include_str!("../migrations/0052_architect_chat.sql")),
     (53, include_str!("../migrations/0053_project_remove.sql")),
     (54, include_str!("../migrations/0054_tracker_bridge.sql")),
+    (55, include_str!("../migrations/0055_multi_user.sql")),
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {

@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use saka_core::identity::Actor;
+use saka_core::identity::{Actor, FIRST_OWNER_ID};
+use saka_core::vocab::InstanceRole;
 use saka_engine::Principal;
 use serde_json::json;
 use tracing::Instrument;
@@ -77,15 +78,21 @@ fn local_admission(state: &AppState, req: &Request) -> Result<Admitted, ApiError
             json!({}),
         ));
     }
-    if req.method() == Method::POST && !origin_allowed(headers, state) {
+    if auth::is_mutating(req.method()) && !origin_allowed(headers, state) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "origin_not_allowed",
             json!({}),
         ));
     }
+    let user_id = match state.engine_if_ready() {
+        Some(engine) => engine.first_owner_id()?,
+        None => FIRST_OWNER_ID,
+    };
     Ok(Admitted {
         principal: Some(Principal {
+            user_id,
+            instance_role: InstanceRole::Owner,
             actor: Actor::Local,
             device_kind: None,
             session: None,

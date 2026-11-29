@@ -40,7 +40,10 @@ fn a_preflight_from_an_allowed_origin_is_answered_before_the_gate() {
     ] {
         assert!(allowed.contains(name), "{name} in {allowed}");
     }
-    assert!(r.headers.contains_key("access-control-allow-methods"));
+    let methods = r.headers["access-control-allow-methods"].to_str().unwrap();
+    for method in ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
+        assert!(methods.contains(method), "{method} in {methods}");
+    }
     assert!(r.headers["vary"].to_str().unwrap().contains("origin"));
 }
 
@@ -114,11 +117,13 @@ fn without_an_auth_section_an_allowed_origin_may_post_and_others_may_not() {
         allowed.headers["access-control-allow-origin"],
         "tauri://localhost"
     );
-    let other = g.send(
-        post("/api/v1/projects", json!({}))
+    for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+        let mut call = post("/api/v1/projects", json!({}))
             .host("127.0.0.1:7420")
             .header("origin", "https://evil.example")
-            .key("k"),
-    );
-    problem(&other, StatusCode::FORBIDDEN, "origin_not_allowed");
+            .key("k");
+        call.method = method;
+        let other = g.send(call);
+        problem(&other, StatusCode::FORBIDDEN, "origin_not_allowed");
+    }
 }
