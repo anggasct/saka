@@ -1386,10 +1386,10 @@ fn reopening_applies_nothing_and_reads_the_same_rows() {
         vec![
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
             25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46,
-            47, 48, 49, 50, 51
+            47, 48, 49, 50, 51, 52
         ]
     );
-    assert_eq!(w.store.schema_version().unwrap(), Some(51));
+    assert_eq!(w.store.schema_version().unwrap(), Some(52));
     let path = w.store.path().to_path_buf();
     let reopened = Store::open(&path, &path.with_file_name("backups"), w.now).unwrap();
     assert!(reopened.migration().applied.is_empty());
@@ -1896,8 +1896,8 @@ fn a_draft_attempt_and_its_packet_round_trip_and_one_live_draft_holds_a_path() {
         draft::request(NewDraft {
             spec_draft_id: id,
             project_id: w.project.id,
-            path: path.into(),
-            slug: "export".into(),
+            path: Some(path.into()),
+            slug: Some("export".into()),
             idea: "Export tasks.".into(),
             locale: DraftLocale::En,
             mode: DraftMode::Draft,

@@ -98,6 +98,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
         51,
         include_str!("../migrations/0051_change_replaced_head.sql"),
     ),
+    (52, include_str!("../migrations/0052_architect_chat.sql")),
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {

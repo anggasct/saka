@@ -275,9 +275,11 @@ impl Engine {
                     self.code_extra_dirs(d),
                 );
                 match d.draft.mode {
-                    DraftMode::Draft => {
-                        saka_core::policy::architect(&request, &d.draft.path, &self.cfg.policy)
-                    }
+                    DraftMode::Draft => saka_core::policy::architect(
+                        &request,
+                        d.draft.path.as_deref().unwrap_or_default(),
+                        &self.cfg.policy,
+                    ),
                     DraftMode::Session => saka_core::policy::architect_session(
                         &request,
                         &project.project_path,

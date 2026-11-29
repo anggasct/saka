@@ -411,7 +411,8 @@ vocab!(SpecDraftState {
     Cancelled => "cancelled",
 });
 vocab!(DraftMode { Draft => "draft", Session => "session" });
-vocab!(TargetKind { New => "new", Revise => "revise" });
+vocab!(TargetKind { New => "new", Revise => "revise", None => "none" });
+vocab!(LintScope { Target => "target", Changes => "changes" });
 vocab!(DraftAttemptState { Running => "running", Succeeded => "succeeded", Failed => "failed", Cancelled => "cancelled" });
 vocab!(DraftLocale { En => "en", Id => "id" });
 vocab!(LintOutcome { Passed => "passed", Failed => "failed", Missing => "missing" });

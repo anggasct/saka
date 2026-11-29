@@ -43,7 +43,7 @@ pub use state::{ApiConfig, AppState};
         routes::drafts::create_spec_draft, routes::drafts::list_spec_drafts, routes::drafts::get_spec_draft,
         routes::drafts::list_spec_draft_rounds, routes::drafts::get_spec_draft_content, routes::drafts::get_spec_draft_packet, routes::drafts::get_spec_draft_changes,
         routes::drafts::retry_spec_draft, routes::drafts::cancel_spec_draft, routes::drafts::message_spec_draft,
-        routes::drafts::commit_spec_draft, routes::drafts::discard_spec_draft,
+        routes::drafts::commit_spec_draft, routes::drafts::close_spec_draft, routes::drafts::discard_spec_draft,
         routes::issue_intakes::list_issue_intakes, routes::issue_intakes::get_issue_intake,
         routes::issue_intakes::create_issue_intake, routes::issue_intakes::dismiss_issue_intake, routes::issue_intakes::retry_issue_intake,
         routes::deployments::list_environments, routes::deployments::list_deployments, routes::deployments::get_deployment, routes::deployments::deploy_environment, routes::deployments::cancel_deployment, routes::deployments::draft_fix, routes::tasks::accept_unverified,
@@ -379,6 +379,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/spec-drafts/{spec_draft_id}/commit",
             post(routes::drafts::commit_spec_draft),
+        )
+        .route(
+            "/api/v1/spec-drafts/{spec_draft_id}/close",
+            post(routes::drafts::close_spec_draft),
         )
         .route(
             "/api/v1/spec-drafts/{spec_draft_id}/discard",

@@ -448,7 +448,7 @@ fn a_fix_draft_carries_the_signal_only_as_data_and_the_shipped_fix_resolves_the_
         .unwrap();
     assert_eq!(draft.draft.kind, WorkKind::Bugfix);
     assert_eq!(draft.draft.incident_id, Some(id));
-    assert_eq!(draft.draft.path, path);
+    assert_eq!(draft.draft.path.as_deref(), Some(path.as_str()));
     let idea = &draft.draft.idea;
     assert!(idea.contains("source: prod-alerts"), "{idea}");
     assert!(idea.contains("severity: high"));

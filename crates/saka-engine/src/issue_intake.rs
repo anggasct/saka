@@ -875,12 +875,12 @@ impl Engine {
             .create_spec_draft(
                 project.id,
                 NewSpecDraft {
-                    path,
+                    path: Some(path),
                     idea,
                     locale: saka_core::vocab::DraftLocale::En,
                     mode: saka_core::vocab::DraftMode::Draft,
                     target_kind: saka_core::vocab::TargetKind::New,
-                    kind: intake.kind,
+                    kind: Some(intake.kind),
                     context_paths: Vec::new(),
                     deployment_id: None,
                     incident_id: None,

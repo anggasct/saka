@@ -111,7 +111,7 @@ pub async fn draft_incident_fix(
     let respond = move |p: Produced<'_>| match p {
         Produced::Draft(d) => reply(
             StatusCode::ACCEPTED,
-            &dto::SpecDraft::from_view(&viewer.draft_view(d.clone(), Vec::new(), None)),
+            &dto::SpecDraft::from_view(&viewer.draft_view(d.clone(), Vec::new(), None, Vec::new())),
         ),
         _ => unexpected(),
     };

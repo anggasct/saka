@@ -513,6 +513,8 @@ impl Default for BudgetConfig {
 pub struct Architect {
     #[serde(default = "one_usize")]
     pub max_active: usize,
+    #[serde(default = "five_usize")]
+    pub max_conversations: usize,
     #[serde(default = "four")]
     pub lint_rounds: u32,
     #[serde(default = "seventy_two")]
@@ -525,6 +527,7 @@ impl Default for Architect {
     fn default() -> Architect {
         Architect {
             max_active: one_usize(),
+            max_conversations: five_usize(),
             lint_rounds: four(),
             session_idle_hours: seventy_two(),
             model: String::new(),
@@ -612,6 +615,9 @@ fn three() -> u32 {
 }
 fn one_usize() -> usize {
     1
+}
+fn five_usize() -> usize {
+    5
 }
 fn four() -> u32 {
     4
@@ -1174,10 +1180,14 @@ impl Config {
         }
         let r = &self.architect;
         let ab = &b.architect;
-        let architect: [(bool, &str); 8] = [
+        let architect: [(bool, &str); 9] = [
             (
                 (1..=4).contains(&r.max_active),
                 "architect.max_active must be 1..=4",
+            ),
+            (
+                (1..=20).contains(&r.max_conversations),
+                "architect.max_conversations must be 1..=20",
             ),
             (
                 (1..=10).contains(&r.lint_rounds),
@@ -1432,6 +1442,21 @@ mod tests {
             (1, 4)
         );
         assert_eq!(cfg.architect.session_idle_hours, 72);
+        assert_eq!(cfg.architect.max_conversations, 5);
+        assert_eq!(
+            Config::parse("[architect]\nmax_conversations = 1\n")
+                .unwrap()
+                .architect
+                .max_conversations,
+            1
+        );
+        assert_eq!(
+            Config::parse("[architect]\nmax_conversations = 20\n")
+                .unwrap()
+                .architect
+                .max_conversations,
+            20
+        );
         assert!(cfg.architect.model.is_empty());
         let b = &cfg.budget.architect;
         assert_eq!((b.running_minutes, b.turns, b.tokens), (30, 6, 0));
@@ -1442,6 +1467,14 @@ mod tests {
             ("[architect]\nlint_rounds = 0\n", "architect.lint_rounds"),
             ("[architect]\nlint_rounds = 8\n", "budget.architect.turns"),
             ("[architect]\nmax_active = 9\n", "architect.max_active"),
+            (
+                "[architect]\nmax_conversations = 0\n",
+                "architect.max_conversations",
+            ),
+            (
+                "[architect]\nmax_conversations = 21\n",
+                "architect.max_conversations",
+            ),
             (
                 "[architect]\nsession_idle_hours = 0\n",
                 "architect.session_idle_hours",
@@ -1992,6 +2025,7 @@ mod tests {
         let cfg = Config::parse(include_str!("../../../docs/config.example.toml")).unwrap();
         assert_eq!(cfg.scm.len(), 2);
         assert_eq!(cfg.architect.session_idle_hours, 72);
+        assert_eq!(cfg.architect.max_conversations, 5);
         assert_eq!(cfg.scm[0].app_id, Some(123456));
         let gitlab = &cfg.scm[1];
         assert_eq!(gitlab.provider, "gitlab");

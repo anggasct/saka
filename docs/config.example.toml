@@ -101,6 +101,7 @@ cost_usd = 0.0                     # 0 = no limit; cost reported by the CLI
 
 [architect]
 max_active = 1                     # 1..=4; drafts preparing, drafting, or committing at once
+max_conversations = 5              # 1..=20; live targetless architect conversations per project
 lint_rounds = 4                    # 1..=10; lint checks per attempt (the first after the first turn)
 session_idle_hours = 72            # 1..=168; a session-mode draft waiting for the operator this long fails
 model = ""                         # empty = agent.model

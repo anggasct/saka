@@ -58,12 +58,20 @@ pub enum Rejection {
     DraftNotWaiting,
     #[error("the draft does not pass lint")]
     DraftLintFailed,
+    #[error("the draft does not pass lint")]
+    DraftChangesLintFailed { findings: Vec<Value> },
     #[error("the architect has a question waiting")]
     DraftDecisionOpen,
     #[error("the draft has no changes to commit")]
     DraftNoChanges,
     #[error("a file of the draft changed on the base branch")]
     DraftBaseMoved { paths: Vec<String> },
+    #[error("the conversation has uncommitted changes")]
+    DraftHasChanges { paths: Vec<String> },
+    #[error("the draft is not a conversation without a target")]
+    DraftNotAConversation,
+    #[error("the project reached its limit of live architect conversations")]
+    ArchitectConversationsFull { limit: usize },
     #[error("file not found")]
     FileNotFound { path: String },
     #[error("not found")]
@@ -270,10 +278,15 @@ impl Rejection {
             Rejection::RegressionNotAvailable { .. } => "regression_not_available",
             Rejection::RegressionLimitReached => "regression_limit_reached",
             Rejection::DraftNotWaiting => "draft_not_waiting",
-            Rejection::DraftLintFailed => "draft_lint_failed",
+            Rejection::DraftLintFailed | Rejection::DraftChangesLintFailed { .. } => {
+                "draft_lint_failed"
+            }
             Rejection::DraftDecisionOpen => "draft_decision_open",
             Rejection::DraftNoChanges => "draft_no_changes",
             Rejection::DraftBaseMoved { .. } => "draft_base_moved",
+            Rejection::DraftHasChanges { .. } => "draft_has_changes",
+            Rejection::DraftNotAConversation => "draft_not_a_conversation",
+            Rejection::ArchitectConversationsFull { .. } => "architect_conversations_full",
             Rejection::FileNotFound { .. } => "file_not_found",
             Rejection::NotFound => "not_found",
             Rejection::ProjectExists { .. } => "project_exists",
@@ -407,7 +420,10 @@ impl Rejection {
                 params["path"] = json!(path);
                 params
             }
+            Rejection::DraftChangesLintFailed { findings } => json!({ "findings": findings }),
             Rejection::DraftBaseMoved { paths } => json!({ "paths": paths }),
+            Rejection::DraftHasChanges { paths } => json!({ "paths": paths }),
+            Rejection::ArchitectConversationsFull { limit } => json!({ "limit": limit }),
             Rejection::FileNotFound { path } => json!({ "path": path }),
             Rejection::FileStale { blob, commit } => json!({ "blob": blob, "commit": commit }),
             Rejection::RevertNotAllowed { reason } => json!({ "reason": reason }),

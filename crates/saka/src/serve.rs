@@ -668,6 +668,7 @@ fn draft_config(cfg: &Config) -> saka_core::draft::DraftConfig {
     let budget = &cfg.budget.architect;
     saka_core::draft::DraftConfig {
         max_active: cfg.architect.max_active,
+        max_conversations: cfg.architect.max_conversations,
         lint_rounds: cfg.architect.lint_rounds,
         session_idle_ms: cfg.architect.session_idle_hours * 3_600_000,
         budget: Budget {

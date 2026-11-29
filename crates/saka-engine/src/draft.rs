@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use saka_core::Ctx;
 use saka_core::admission::Waiting;
@@ -6,13 +6,14 @@ use saka_core::draft::{self as core, CommitCheck, DraftInput, NewDraft, PacketFa
 use saka_core::event::{Event, Prompt};
 use saka_core::ids::{EnvironmentId, ProjectId, SessionId, SpecDraftAttemptId, SpecDraftId};
 use saka_core::model::{
-    Budget, Draft, DraftDocument, Environment, LintRound, Project, RunOwner, Usage,
+    Budget, Draft, DraftDocument, Environment, LintRound, Project, RegisteredSpec, RunOwner, Usage,
 };
 use saka_core::paths::{self, MAX_DOC_BYTES};
 use saka_core::rejection::{FileUnsupported, Rejection, TargetTakenBy};
+use saka_core::time::Timestamp;
 use saka_core::vocab::{
-    DraftFailureCode, DraftLocale, DraftMode, LintOutcome, PrimaryAction, SpecDraftState,
-    SpecOrigin, TargetKind, WorkKind,
+    DraftFailureCode, DraftLocale, DraftMode, LintOutcome, LintScope, PrimaryAction,
+    SpecDraftState, SpecOrigin, TargetKind, WorkKind,
 };
 use saka_ports::{
     Blob, Checkout, DocBlob, DocExpect, DocFileWrite, DocFilesCommit, DocFilesWrite, EnvRef,
@@ -40,18 +41,20 @@ pub const NOTE_MAX: usize = 4000;
 pub const MESSAGE_MAX: usize = 4000;
 pub const COMMIT_MESSAGE_MAX: usize = 200;
 pub const MAX_CONTEXT_PATHS: usize = 16;
+pub const MAX_ATTACHMENTS: usize = 8;
+pub const MAX_CHAT_CHANGES: usize = 100;
 pub const MAX_CONTEXT_BYTES: u64 = 256 * 1024;
 pub const MAX_ROUND_BYTES: u64 = 256 * 1024;
 pub const MAX_CHANGE_DIFF_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewSpecDraft {
-    pub path: String,
+    pub path: Option<String>,
     pub idea: String,
     pub locale: DraftLocale,
     pub mode: DraftMode,
     pub target_kind: TargetKind,
-    pub kind: WorkKind,
+    pub kind: Option<WorkKind>,
     pub context_paths: Vec<String>,
     pub deployment_id: Option<saka_core::ids::DeploymentId>,
     pub incident_id: Option<saka_core::ids::IncidentId>,
@@ -68,6 +71,7 @@ pub struct DraftChange {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DraftChangesView {
     pub files: Vec<DraftChange>,
+    pub scope: LintScope,
     pub passed: bool,
     pub findings: Vec<Value>,
 }
@@ -81,6 +85,8 @@ pub struct DraftView {
     pub last_round: Option<(u32, LintRound)>,
     pub max_rounds: u32,
     pub budget: Option<DraftBudgetView>,
+    pub register_problems: Vec<Value>,
+    pub idle_expires_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,12 +99,13 @@ pub struct DraftBudgetView {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftContentView {
-    pub attempt: u32,
-    pub round: u32,
+    pub attempt: Option<u32>,
+    pub round: Option<u32>,
     pub path: String,
     pub bytes: u64,
     pub content_hash: Option<String>,
     pub content: String,
+    pub source: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,12 +165,22 @@ impl Engine {
 
     pub fn spec_draft(&self, id: SpecDraftId) -> Result<DraftView> {
         let now = self.now();
-        let (draft, drafts, quotas, last_round) = self.store.read(|c| {
+        let (draft, drafts, quotas, last_round, problems) = self.store.read(|c| {
+            let draft = rows::load_draft(c, id)?;
+            let problems = if draft
+                .as_ref()
+                .is_some_and(|d| d.draft.state == SpecDraftState::Succeeded)
+            {
+                rows::register_problems(c, id)?
+            } else {
+                Vec::new()
+            };
             Ok((
-                rows::load_draft(c, id)?,
+                draft,
                 rows::load_drafts(c, DraftSet::Live)?,
                 read::account_quotas(c)?,
                 rows::last_round(c, id)?,
+                problems,
             ))
         })?;
         let draft = draft.ok_or(EngineError::Rejected(Rejection::NotFound))?;
@@ -172,7 +189,7 @@ impl Engine {
             .find(|(d, _)| *d == id)
             .map(|(_, w)| w)
             .unwrap_or_default();
-        Ok(self.draft_view(draft, waiting_on, last_round))
+        Ok(self.draft_view(draft, waiting_on, last_round, problems))
     }
 
     pub fn draft_view(
@@ -180,6 +197,7 @@ impl Engine {
         draft: Draft,
         waiting_on: Vec<Waiting>,
         last_round: Option<(u32, LintRound)>,
+        register_problems: Vec<Value>,
     ) -> DraftView {
         let budget = draft.running_attempt().and_then(|a| {
             core::run_view(&draft).map(|run| DraftBudgetView {
@@ -189,6 +207,14 @@ impl Engine {
                 used: run.usage(self.now()),
             })
         });
+        let idle_expires_at = (draft.draft.state == SpecDraftState::AwaitingOperator)
+            .then(|| {
+                draft
+                    .draft
+                    .awaiting_since
+                    .map(|t| Timestamp(t.0 + self.cfg.draft.session_idle_ms))
+            })
+            .flatten();
         DraftView {
             primary_action: core::primary_action(&draft),
             actions: core::available_actions(&draft),
@@ -196,6 +222,8 @@ impl Engine {
             last_round,
             max_rounds: self.cfg.draft.lint_rounds,
             budget,
+            register_problems,
+            idle_expires_at,
             draft,
         }
     }
@@ -220,18 +248,28 @@ impl Engine {
         let next = keys.next;
         let keys = keys.items;
         let ids: Vec<SpecDraftId> = keys.iter().map(|(id, _)| *id).collect();
-        let (mut drafts, live, quotas, rounds) = self.store.read(|c| {
+        let (mut drafts, live, quotas, rounds, mut problems) = self.store.read(|c| {
+            let loaded = rows::load_drafts(c, DraftSet::Ids(&ids))?;
             let mut rounds = BTreeMap::new();
-            for id in &ids {
-                if let Some(round) = rows::last_round(c, *id)? {
-                    rounds.insert(*id, round);
+            let mut problems = BTreeMap::new();
+            for d in &loaded {
+                let id = d.draft.id;
+                if let Some(round) = rows::last_round(c, id)? {
+                    rounds.insert(id, round);
+                }
+                if d.draft.state == SpecDraftState::Succeeded {
+                    let found = rows::register_problems(c, id)?;
+                    if !found.is_empty() {
+                        problems.insert(id, found);
+                    }
                 }
             }
             Ok((
-                rows::load_drafts(c, DraftSet::Ids(&ids))?,
+                loaded,
                 rows::load_drafts(c, DraftSet::Live)?,
                 read::account_quotas(c)?,
                 rounds,
+                problems,
             ))
         })?;
         drafts.sort_by_key(|d| ids.iter().position(|id| *id == d.draft.id));
@@ -249,6 +287,7 @@ impl Engine {
                         d,
                         waiting.remove(&id).unwrap_or_default(),
                         rounds.remove(&id),
+                        problems.remove(&id).unwrap_or_default(),
                     )
                 })
                 .collect(),
@@ -276,13 +315,80 @@ impl Engine {
             reason: FileUnsupported::NotUtf8,
         })?;
         Ok(DraftContentView {
-            attempt,
-            round: round.round,
-            path: draft.draft.path,
+            attempt: Some(attempt),
+            round: Some(round.round),
+            path: draft.draft.path.unwrap_or_default(),
             bytes: size,
             content_hash: round.content_hash,
             content,
+            source: "round",
         })
+    }
+
+    pub async fn spec_draft_content_at(
+        &self,
+        id: SpecDraftId,
+        path: Option<&str>,
+    ) -> Result<DraftContentView> {
+        let draft = self.load_draft(id)?;
+        let targetless = draft.draft.target_kind == TargetKind::None;
+        let path = match path {
+            Some(p) if !p.is_empty() => p,
+            Some(_) => return Err(invalid("path", "required")),
+            None if targetless => return Err(invalid("path", "required")),
+            None => return self.spec_draft_content(id),
+        };
+        let (project, _) = self.workspace_of(draft.draft.project_id)?;
+        paths::check_doc_path(&project.project_path, path)
+            .map_err(|issue| invalid("path", path_code(issue)))?;
+        let Some(env) = self.live_env_ref(&draft)? else {
+            return Err(Rejection::NotFound.into());
+        };
+        let changed = self.changed_docs(&draft, 0).await?;
+        if !changed.iter().any(|c| c.path == path) {
+            return Err(Rejection::FileNotFound {
+                path: path.to_string(),
+            }
+            .into());
+        }
+        let read = self
+            .ports
+            .env
+            .read_worktree_file(&env, path, MAX_DOC_BYTES)
+            .await?;
+        match read {
+            WorktreeFile::Missing => Err(Rejection::FileNotFound {
+                path: path.to_string(),
+            }
+            .into()),
+            WorktreeFile::NotRegular => Err(Rejection::FileUnsupported {
+                reason: FileUnsupported::NotRegular,
+            }
+            .into()),
+            WorktreeFile::TooLarge { bytes } => Err(Rejection::FileUnsupported {
+                reason: FileUnsupported::TooLarge {
+                    bytes,
+                    max_bytes: MAX_DOC_BYTES,
+                },
+            }
+            .into()),
+            WorktreeFile::Bytes(bytes) => {
+                let size = bytes.len() as u64;
+                let hash = content_hash(&bytes);
+                let content = String::from_utf8(bytes).map_err(|_| Rejection::FileUnsupported {
+                    reason: FileUnsupported::NotUtf8,
+                })?;
+                Ok(DraftContentView {
+                    attempt: draft.attempt.as_ref().map(|a| a.attempt),
+                    round: draft.last_round.map(|r| r.round),
+                    path: path.to_string(),
+                    bytes: size,
+                    content_hash: Some(hash),
+                    content,
+                    source: "worktree",
+                })
+            }
+        }
     }
 
     pub fn spec_draft_packet(&self, id: SpecDraftId) -> Result<DraftPacketView> {
@@ -462,8 +568,12 @@ impl Engine {
 
     fn observe_draft(&self, e: &Event, d: &Draft) {
         let attempt = d.draft.attempt;
+        let chat = d.draft.target_kind == TargetKind::None;
         match e {
             Event::SpecDraftRequested { spec_draft_id, .. } => {
+                if chat {
+                    self.counters.architect_conversation("started");
+                }
                 tracing::info!(%spec_draft_id, attempt, "spec_draft.requested");
             }
             Event::SpecDraftAttemptStarted {
@@ -496,10 +606,25 @@ impl Engine {
                 spec_draft_id,
                 spec_id,
                 commit,
+                closed,
                 ..
             } => {
                 self.counters.draft_finished("succeeded");
-                tracing::info!(%spec_draft_id, attempt, %spec_id, %commit, "spec_draft.succeeded");
+                if chat {
+                    self.counters.architect_conversation(if *closed {
+                        "closed"
+                    } else {
+                        "committed"
+                    });
+                }
+                tracing::info!(
+                    %spec_draft_id,
+                    attempt,
+                    spec_id = ?spec_id,
+                    commit = commit.as_deref().unwrap_or(""),
+                    closed,
+                    "spec_draft.succeeded"
+                );
             }
             Event::SpecDraftFailed {
                 spec_draft_id,
@@ -507,11 +632,23 @@ impl Engine {
                 ..
             } => {
                 self.counters.draft_finished("failed");
+                if chat {
+                    self.counters.architect_conversation(
+                        if *code == DraftFailureCode::SessionIdleExpired {
+                            "expired"
+                        } else {
+                            "failed"
+                        },
+                    );
+                }
                 let round = d.attempt.as_ref().map_or(0, |a| a.rounds);
                 tracing::info!(%spec_draft_id, attempt, round, code = code.as_str(), "spec_draft.failed");
             }
             Event::SpecDraftCancelled { spec_draft_id, .. } => {
                 self.counters.draft_finished("cancelled");
+                if chat {
+                    self.counters.architect_conversation("discarded");
+                }
                 tracing::info!(%spec_draft_id, attempt, "spec_draft.cancelled");
             }
             _ => {}
@@ -531,11 +668,16 @@ impl Engine {
         if new.idea.chars().count() > IDEA_MAX {
             return Err(invalid("idea", "too_long"));
         }
-        let (project, repo) = self.workspace_of(project_id)?;
-        let path = new.path.clone();
-        if path.is_empty() {
-            return Err(invalid("path", "required"));
+        if new.target_kind == TargetKind::None {
+            return self
+                .create_conversation(project_id, new, cause, action)
+                .await;
         }
+        let (project, repo) = self.workspace_of(project_id)?;
+        let Some(path) = new.path.filter(|p| !p.is_empty()) else {
+            return Err(invalid("path", "required"));
+        };
+        let kind = new.kind.unwrap_or(WorkKind::Feature);
         paths::check_doc_path(&project.project_path, &path)
             .map_err(|issue| invalid("path", path_code(issue)))?;
         paths::check_spec_path(&project.project_path, &path)
@@ -622,13 +764,13 @@ impl Engine {
         let event = core::request(NewDraft {
             spec_draft_id,
             project_id,
-            path,
-            slug,
+            path: Some(path),
+            slug: Some(slug),
             idea: new.idea,
             locale: new.locale,
             mode: new.mode,
             target_kind: new.target_kind,
-            kind: new.kind,
+            kind,
             context_paths: new.context_paths,
             deployment_id: new.deployment_id,
             incident_id: new.incident_id,
@@ -655,6 +797,109 @@ impl Engine {
                 now,
             )?;
         }
+        self.commit(&batch)?;
+        Ok(after)
+    }
+
+    async fn create_conversation(
+        &self,
+        project_id: ProjectId,
+        new: NewSpecDraft,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<Draft> {
+        if new.mode != DraftMode::Session {
+            return Err(invalid("target_kind", "requires_session"));
+        }
+        if new.path.is_some() {
+            return Err(invalid("path", "unexpected"));
+        }
+        if new.kind.is_some() {
+            return Err(invalid("kind", "not_allowed"));
+        }
+        let (project, repo) = self.workspace_of(project_id)?;
+        if new.context_paths.len() > MAX_CONTEXT_PATHS {
+            return Err(invalid("context_paths", "too_many"));
+        }
+        for (i, p) in new.context_paths.iter().enumerate() {
+            paths::check_doc_path(".", p).map_err(|issue| EngineError::InvalidItem {
+                field: format!("context_paths[{i}]"),
+                code: path_code(issue).into(),
+            })?;
+            if new.context_paths[..i].contains(p) {
+                return Err(EngineError::InvalidItem {
+                    field: format!("context_paths[{i}]"),
+                    code: "duplicate".into(),
+                });
+            }
+        }
+        let opened = self
+            .ports
+            .docs
+            .open(
+                &repo,
+                &project.base_branch,
+                &paths::project_config_path(&project.project_path),
+                1,
+            )
+            .await?;
+        let mut total = 0u64;
+        for (i, p) in new.context_paths.iter().enumerate() {
+            match self
+                .ports
+                .docs
+                .read_at(&repo, &opened.commit, p, MAX_CONTEXT_BYTES)
+                .await?
+            {
+                Blob::Missing => return Err(not_found(format!("context_paths[{i}]"))),
+                Blob::TooLarge { .. } => {
+                    return Err(EngineError::InvalidItem {
+                        field: format!("context_paths[{i}]"),
+                        code: "too_large".into(),
+                    });
+                }
+                Blob::Bytes(b) => total += b.len() as u64,
+            }
+        }
+        if total > MAX_CONTEXT_BYTES {
+            return Err(invalid("context_paths", "too_large"));
+        }
+        let _guard = self.locked()?;
+        let live = self
+            .store
+            .read(|c| rows::conversation_count(c, project_id))?;
+        let limit = self.cfg.draft.max_conversations;
+        if usize::try_from(live).unwrap_or(usize::MAX) >= limit {
+            return Err(Rejection::ArchitectConversationsFull { limit }.into());
+        }
+        let now = self.now();
+        let spec_draft_id = SpecDraftId(self.new_id());
+        let event = core::request(NewDraft {
+            spec_draft_id,
+            project_id,
+            path: None,
+            slug: None,
+            idea: new.idea,
+            locale: new.locale,
+            mode: DraftMode::Session,
+            target_kind: TargetKind::None,
+            kind: WorkKind::Feature,
+            context_paths: new.context_paths,
+            deployment_id: None,
+            incident_id: None,
+        });
+        let mut after = core::evolve(None, &event, now)
+            .ok_or_else(|| EngineError::Internal("draft not requested".into()))?;
+        after.draft.created_by = cause.actor.clone();
+        let mut batch = Batch::new(now);
+        self.observe_draft(&event, &after);
+        self.push_event(&mut batch, &event, Some(project_id), cause, now);
+        if let Some(action) = action {
+            let reply = (action.respond)(Produced::Draft(&after));
+            batch.action =
+                Some(action.record(self, cause, Some(project_id), Some(spec_draft_id.0), reply));
+        }
+        batch.drafts.push(after.clone());
         self.commit(&batch)?;
         Ok(after)
     }
@@ -740,6 +985,113 @@ impl Engine {
         )
     }
 
+    pub async fn message_spec_draft_with_attachments(
+        &self,
+        id: SpecDraftId,
+        text: &str,
+        attachments: &[String],
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<Vec<Event>> {
+        let mut text = bounded(text, MESSAGE_MAX, "text")?;
+        if attachments.len() > MAX_ATTACHMENTS {
+            return Err(invalid("attachments", "too_many"));
+        }
+        for (i, p) in attachments.iter().enumerate() {
+            let outside = p.starts_with('/')
+                || p.split('/')
+                    .any(|seg| seg == ".." || seg.eq_ignore_ascii_case(".git"));
+            if outside {
+                return Err(EngineError::InvalidItem {
+                    field: format!("attachments[{i}]"),
+                    code: "outside_repo".into(),
+                });
+            }
+            paths::check_doc_path(".", p).map_err(|issue| EngineError::InvalidItem {
+                field: format!("attachments[{i}]"),
+                code: match issue {
+                    paths::PathIssue::NotMarkdown => "not_markdown",
+                    paths::PathIssue::OutsideProject => "outside_repo",
+                    paths::PathIssue::Invalid => "outside_repo",
+                }
+                .into(),
+            })?;
+            if attachments[..i].contains(p) {
+                return Err(EngineError::InvalidItem {
+                    field: format!("attachments[{i}]"),
+                    code: "duplicate".into(),
+                });
+            }
+        }
+        if !attachments.is_empty() {
+            let draft = self.load_draft(id)?;
+            if draft.draft.state == SpecDraftState::AwaitingOperator
+                && let Some(base_sha) = draft.running_attempt().and_then(|a| a.base_sha.as_deref())
+            {
+                let (_, repo) = self.workspace_of(draft.draft.project_id)?;
+                for (i, p) in attachments.iter().enumerate() {
+                    if matches!(
+                        self.ports.docs.read_at(&repo, base_sha, p, 1).await?,
+                        Blob::Missing
+                    ) {
+                        return Err(not_found(format!("attachments[{i}]")));
+                    }
+                }
+            }
+            text.push_str("\n\nOperator points at:\n");
+            for path in attachments {
+                text.push_str(path);
+                text.push('\n');
+            }
+        }
+        self.decide_draft(
+            id,
+            Some(DraftInput::Message { text }),
+            Mode::Command,
+            cause,
+            Extra {
+                action: action.map(|a| (a, Shows::Draft)),
+                ..Extra::default()
+            },
+        )
+    }
+
+    pub async fn close_spec_draft(
+        &self,
+        id: SpecDraftId,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<Vec<Event>> {
+        let draft = self.load_draft(id)?;
+        let check = if draft.draft.target_kind == TargetKind::None
+            && draft.draft.state == SpecDraftState::AwaitingOperator
+        {
+            let changed = self
+                .changed_docs(&draft, 0)
+                .await?
+                .into_iter()
+                .map(|f| f.path)
+                .collect();
+            CommitCheck {
+                changed,
+                moved: Vec::new(),
+                findings: Vec::new(),
+            }
+        } else {
+            CommitCheck::default()
+        };
+        self.decide_draft(
+            id,
+            Some(DraftInput::Close { check }),
+            Mode::Command,
+            cause,
+            Extra {
+                action: action.map(|a| (a, Shows::Draft)),
+                ..Extra::default()
+            },
+        )
+    }
+
     pub async fn commit_spec_draft(
         &self,
         id: SpecDraftId,
@@ -769,6 +1121,21 @@ impl Engine {
     }
 
     async fn commit_check(&self, d: &Draft) -> Result<CommitCheck> {
+        if d.last_round.map(|m| m.outcome) != Some(LintOutcome::Passed) {
+            let findings = if d.draft.target_kind == TargetKind::None {
+                self.store
+                    .read(|c| rows::last_round(c, d.draft.id))?
+                    .map(|(_, r)| r.issues)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            return Ok(CommitCheck {
+                changed: Vec::new(),
+                moved: Vec::new(),
+                findings,
+            });
+        }
         let Some(base_sha) = d.running_attempt().and_then(|a| a.base_sha.clone()) else {
             return Ok(CommitCheck::default());
         };
@@ -811,8 +1178,9 @@ impl Engine {
             .map(|f| f.path.clone())
             .collect();
         Ok(CommitCheck {
-            changed: files.len(),
+            changed: files.into_iter().map(|f| f.path).collect(),
             moved,
+            findings: Vec::new(),
         })
     }
 
@@ -853,8 +1221,17 @@ impl Engine {
         } else {
             Vec::new()
         };
+        let scope = round.as_ref().map_or(
+            if draft.draft.target_kind == TargetKind::None {
+                LintScope::Changes
+            } else {
+                LintScope::Target
+            },
+            |(_, r)| r.scope,
+        );
         Ok(DraftChangesView {
             files,
+            scope,
             passed: round
                 .as_ref()
                 .is_some_and(|(_, r)| r.outcome == LintOutcome::Passed),
@@ -1058,10 +1435,10 @@ impl Engine {
         };
         let code = self.prepare_code(d, &project, environment_id).await?;
         let previous = self.previous_attempt(d, attempt.attempt)?;
-        if let Some((_, Some(content))) = &previous {
+        if let (Some((_, Some(content))), Some(path)) = (&previous, d.draft.path.as_deref()) {
             self.ports
                 .env
-                .write_worktree_file(&env, &d.draft.path, content)
+                .write_worktree_file(&env, path, content)
                 .await?;
         }
         let previous = previous.map(|(p, _)| p);
@@ -1165,11 +1542,15 @@ impl Engine {
             }
         }
         let mut always = Vec::new();
+        let mut always_paths = BTreeSet::new();
         for path in docs
             .find_always(repo, base_sha, &project.project_path)
             .await?
         {
-            if path == d.draft.path || d.draft.context_paths.contains(&path) {
+            always_paths.insert(path.clone());
+            if d.draft.path.as_deref() == Some(path.as_str())
+                || d.draft.context_paths.contains(&path)
+            {
                 continue;
             }
             match docs
@@ -1183,12 +1564,43 @@ impl Engine {
                 Blob::Bytes(_) | Blob::Missing => {}
             }
         }
-        let index = docs
-            .tree_at(repo, base_sha, &project.project_path)
-            .await?
-            .into_iter()
-            .map(|e| e.path)
-            .collect();
+        let (index, docs_map) = if d.draft.target_kind == TargetKind::None {
+            let repo_paths: Vec<String> = docs
+                .tree_at(repo, base_sha, ".")
+                .await?
+                .into_iter()
+                .map(|e| e.path)
+                .collect();
+            let registered: BTreeSet<String> = self
+                .store
+                .read(|c| rows::spec_paths(c, project.id))
+                .map_err(|e| internal(e.into()))?
+                .into_iter()
+                .collect();
+            let map = packet::docs_map(
+                &repo_paths,
+                &project.project_path,
+                &registered,
+                &always_paths,
+                &self.cfg.policy,
+            );
+            tracing::info!(
+                spec_draft_id = %d.draft.id,
+                entries = map.entries,
+                truncated = map.truncated,
+                bytes = map.bytes,
+                "architect.docs_map"
+            );
+            (Vec::new(), Some(map))
+        } else {
+            let index = docs
+                .tree_at(repo, base_sha, &project.project_path)
+                .await?
+                .into_iter()
+                .map(|e| e.path)
+                .collect();
+            (index, None)
+        };
         Ok(Ok(packet::render_architect(&ArchitectInput {
             project_name: project.name.clone(),
             project_path: project.project_path.clone(),
@@ -1203,6 +1615,7 @@ impl Engine {
             always,
             unreadable,
             index,
+            docs_map,
             code: code.entries.clone(),
             code_skipped: code.skipped.clone(),
             previous,
@@ -1281,7 +1694,7 @@ impl Engine {
         let Some(attempt) = d.running_attempt() else {
             return Ok(Effect::Skipped);
         };
-        let path = &d.draft.path;
+        let path = d.draft.path.as_deref().unwrap_or_default();
         let body = match &prompt {
             Prompt::DraftPacket => self
                 .store
@@ -1357,7 +1770,14 @@ impl Engine {
             return Ok(Effect::Skipped);
         }
         let (project, repo) = self.workspace(d)?;
-        let path = d.draft.path.clone();
+        if d.draft.target_kind == TargetKind::None {
+            return self
+                .draft_lint_changes(
+                    d, attempt_id, session_id, turn, env, &base_sha, &project, &repo,
+                )
+                .await;
+        }
+        let path = d.draft.path.clone().unwrap_or_default();
         let read = self
             .ports
             .env
@@ -1374,6 +1794,8 @@ impl Engine {
             session_id,
             turn,
             outcome: LintOutcome::Failed,
+            scope: LintScope::Target,
+            files: None,
             bytes: Some(bytes),
             content: None,
             content_hash: None,
@@ -1390,6 +1812,8 @@ impl Engine {
                 session_id,
                 turn,
                 outcome: LintOutcome::Missing,
+                scope: LintScope::Target,
+                files: None,
                 bytes: None,
                 content: None,
                 content_hash: None,
@@ -1435,6 +1859,8 @@ impl Engine {
                     } else {
                         LintOutcome::Failed
                     },
+                    scope: LintScope::Target,
+                    files: None,
                     bytes: Some(bytes.len() as u64),
                     content_hash: Some(content_hash(&bytes)),
                     content: Some(bytes),
@@ -1447,6 +1873,149 @@ impl Engine {
         };
         Ok(Effect::Draft {
             input: DraftInput::Linted(round),
+            events: Vec::new(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "lint context is explicit")]
+    async fn draft_lint_changes(
+        &self,
+        d: &Draft,
+        attempt_id: SpecDraftAttemptId,
+        session_id: SessionId,
+        turn: u32,
+        env: &Environment,
+        base_sha: &str,
+        project: &Project,
+        repo: &RepoRef,
+    ) -> Execution {
+        let changed = self.changed_docs(d, 0).await.map_err(internal)?;
+        let files = u32::try_from(changed.len()).unwrap_or(u32::MAX);
+        if changed.len() > MAX_CHAT_CHANGES {
+            let finding = json!({
+                "code": "too_many_changes",
+                "severity": "error",
+                "line": 1,
+                "path": project.project_path,
+                "params": { "max": MAX_CHAT_CHANGES, "count": changed.len() },
+            });
+            return Ok(Effect::Draft {
+                input: DraftInput::Linted(LintRound {
+                    spec_draft_id: d.draft.id,
+                    attempt_id,
+                    round: 0,
+                    session_id,
+                    turn,
+                    outcome: LintOutcome::Failed,
+                    scope: LintScope::Changes,
+                    files: Some(files),
+                    bytes: None,
+                    content: None,
+                    content_hash: None,
+                    parser_version: PARSER_VERSION,
+                    issues: vec![finding],
+                    decisions_open: 0,
+                    created_at: self.now(),
+                }),
+                events: Vec::new(),
+            });
+        }
+        let env_ref = self.draft_env_ref(repo.clone(), env);
+        let mut findings = Vec::new();
+        let mut decisions_open = 0u32;
+        let mut has_error = false;
+        for change in &changed {
+            let known = self
+                .store
+                .read(|c| read::spec_by_path(c, project.id, &change.path))
+                .map_err(|e| internal(e.into()))?
+                .is_some();
+            let read = self
+                .ports
+                .env
+                .read_worktree_file(&env_ref, &change.path, MAX_DOC_BYTES + 1)
+                .await?;
+            match read {
+                WorktreeFile::Missing => {}
+                WorktreeFile::NotRegular => {
+                    if known {
+                        has_error = true;
+                        findings.push(pathed_issue(
+                            &LintIssue::new(LintCode::NotASpec, 1),
+                            &change.path,
+                        ));
+                    }
+                }
+                WorktreeFile::TooLarge { bytes } => {
+                    has_error = true;
+                    findings.push(pathed_issue(&too_large_doc(bytes), &change.path));
+                }
+                WorktreeFile::Bytes(bytes) => {
+                    let is_spec = known || saka_spec::is_spec(&String::from_utf8_lossy(&bytes));
+                    if !is_spec {
+                        continue;
+                    }
+                    if bytes.len() as u64 > MAX_ROUND_BYTES {
+                        has_error = true;
+                        findings.push(pathed_issue(&too_large(bytes.len() as u64), &change.path));
+                        continue;
+                    }
+                    let file_name = change.path.rsplit('/').next().unwrap_or(&change.path);
+                    let parsed = saka_spec::parse(file_name, &bytes);
+                    let context = self
+                        .resolve_context(
+                            repo,
+                            &project.project_path,
+                            &change.path,
+                            base_sha,
+                            &parsed,
+                        )
+                        .await
+                        .map_err(|e| match e {
+                            EngineError::Port(p) => p,
+                            other => internal(other),
+                        })?;
+                    let mut issues = parsed.issues.clone();
+                    issues.extend(context.issues.iter().cloned());
+                    issues.sort_by_key(|i| i.line);
+                    let open = issues
+                        .iter()
+                        .filter(|i| i.code == LintCode::DecisionUnanswered)
+                        .count();
+                    decisions_open =
+                        decisions_open.saturating_add(u32::try_from(open).unwrap_or(u32::MAX));
+                    if issues
+                        .iter()
+                        .any(|i| i.is_error() && i.code != LintCode::DecisionUnanswered)
+                    {
+                        has_error = true;
+                    }
+                    findings.extend(issues.iter().map(|i| pathed_issue(i, &change.path)));
+                }
+            }
+        }
+        Ok(Effect::Draft {
+            input: DraftInput::Linted(LintRound {
+                spec_draft_id: d.draft.id,
+                attempt_id,
+                round: 0,
+                session_id,
+                turn,
+                outcome: if has_error {
+                    LintOutcome::Failed
+                } else {
+                    LintOutcome::Passed
+                },
+                scope: LintScope::Changes,
+                files: Some(files),
+                bytes: None,
+                content: None,
+                content_hash: None,
+                parser_version: PARSER_VERSION,
+                issues: findings,
+                decisions_open,
+                created_at: self.now(),
+            }),
             events: Vec::new(),
         })
     }
@@ -1466,11 +2035,19 @@ impl Engine {
             .read(|c| rows::last_round_of(c, attempt_id))
             .map_err(|e| internal(e.into()))?
             .filter(|r| r.outcome == LintOutcome::Passed);
+        let (project, repo) = self.workspace(d)?;
+        if d.draft.target_kind == TargetKind::None {
+            if round.is_none() {
+                return Err(PortError::permanent("lint_round_missing", json!({})));
+            }
+            return self
+                .draft_commit_changes(d, attempt, message, &project, &repo)
+                .await;
+        }
         let Some(bytes) = round.and_then(|r| r.content) else {
             return Err(PortError::permanent("lint_round_missing", json!({})));
         };
-        let (project, repo) = self.workspace(d)?;
-        let path = d.draft.path.clone();
+        let path = d.draft.path.clone().unwrap_or_default();
         let failed = |code: DraftFailureCode, params: Value, commit: Option<String>| {
             Ok(Effect::Draft {
                 input: DraftInput::CommitFailed {
@@ -1608,12 +2185,20 @@ impl Engine {
         };
         let cause = self.cause(ARCHITECT_ACTOR);
         for (file_path, content) in files.iter().filter(|(file_path, _)| *file_path != path) {
-            self.register_saved(&project, &repo, file_path, &commit, content, &cause)
-                .await
-                .map_err(|e| match e {
-                    EngineError::Port(p) => p,
-                    other => internal(other),
-                })?;
+            self.register_saved(
+                &project,
+                &repo,
+                file_path,
+                &commit,
+                content,
+                SpecOrigin::Manual,
+                &cause,
+            )
+            .await
+            .map_err(|e| match e {
+                EngineError::Port(p) => p,
+                other => internal(other),
+            })?;
         }
         let from_issue = self
             .store
@@ -1635,9 +2220,10 @@ impl Engine {
             Ok((view, _)) => {
                 return Ok(Effect::Draft {
                     input: DraftInput::Committed {
-                        commit,
-                        spec_id: view.spec.id,
-                        revision_id: view.revision.id,
+                        commit: Some(commit),
+                        spec: Some((view.spec.id, view.revision.id)),
+                        specs: Vec::new(),
+                        register_problems: Vec::new(),
                     },
                     events,
                 });
@@ -1658,6 +2244,181 @@ impl Engine {
                 code: DraftFailureCode::RegisterFailed,
                 params: problem,
                 commit: Some(commit),
+            },
+            events,
+        })
+    }
+
+    async fn draft_commit_changes(
+        &self,
+        d: &Draft,
+        attempt: &saka_core::model::SpecDraftAttempt,
+        message: Option<String>,
+        project: &Project,
+        repo: &RepoRef,
+    ) -> Execution {
+        let Some(env) = self.live_env_ref(d).map_err(internal)? else {
+            return Err(PortError::permanent("worktree_missing", json!({})));
+        };
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        for change in self.changed_docs(d, 0).await.map_err(internal)? {
+            match self
+                .ports
+                .env
+                .read_worktree_file(&env, &change.path, paths::MAX_DOC_BYTES)
+                .await?
+            {
+                WorktreeFile::Bytes(b) => files.push((change.path, b)),
+                WorktreeFile::Missing => {}
+                WorktreeFile::NotRegular | WorktreeFile::TooLarge { .. } => {
+                    return Err(PortError::permanent(
+                        "worktree_file_unusable",
+                        json!({ "path": change.path }),
+                    ));
+                }
+            }
+        }
+        let failed = |code: DraftFailureCode, params: Value| {
+            Ok(Effect::Draft {
+                input: DraftInput::CommitFailed {
+                    code,
+                    params,
+                    commit: None,
+                },
+                events: Vec::new(),
+            })
+        };
+        if files.is_empty() {
+            return Err(PortError::permanent("no_changes", json!({})));
+        }
+        let at_base: BTreeMap<String, String> = match &attempt.base_sha {
+            Some(base) => self
+                .ports
+                .docs
+                .tree_at(repo, base, &project.project_path)
+                .await?
+                .into_iter()
+                .map(|e| (e.path, e.blob))
+                .collect(),
+            None => BTreeMap::new(),
+        };
+        let expect = |file_path: &str| match at_base.get(file_path) {
+            Some(blob) => DocExpect::Blob(blob.clone()),
+            None => DocExpect::Absent,
+        };
+        let request = DocFilesCommit {
+            repo: repo.clone(),
+            branch: project.base_branch.clone(),
+            files: files
+                .iter()
+                .map(|(file_path, content)| DocFileWrite {
+                    path: file_path.clone(),
+                    bytes: content.clone(),
+                    expect: expect(file_path),
+                })
+                .collect(),
+            message,
+            author: self.cfg.git_identity.clone(),
+            at: self.now(),
+        };
+        let (commit, events) = match self.ports.docs.commit_files(&request).await? {
+            DocFilesWrite::Committed {
+                commit,
+                parent,
+                files: committed,
+                ..
+            } => {
+                let sizes: BTreeMap<&str, u64> = files
+                    .iter()
+                    .map(|(file_path, content)| (file_path.as_str(), content.len() as u64))
+                    .collect();
+                let events = committed
+                    .into_iter()
+                    .map(|f| Event::DocCommitted {
+                        project_id: project.id,
+                        bytes: sizes.get(f.path.as_str()).copied().unwrap_or_default(),
+                        path: f.path,
+                        commit: commit.clone(),
+                        parent: parent.clone(),
+                        blob: f.blob,
+                        created: f.created,
+                    })
+                    .collect::<Vec<_>>();
+                (commit, events)
+            }
+            DocFilesWrite::Unchanged { commit } => (commit, Vec::new()),
+            DocFilesWrite::Stale { stale, .. } => {
+                return failed(
+                    DraftFailureCode::BaseMoved,
+                    json!({ "paths": stale.iter().map(|s| s.path.clone()).collect::<Vec<_>>() }),
+                );
+            }
+            DocFilesWrite::PathConflict { path: conflict } => {
+                return failed(
+                    DraftFailureCode::TargetPathConflict,
+                    json!({ "path": conflict }),
+                );
+            }
+            DocFilesWrite::NotRegular => {
+                return failed(
+                    DraftFailureCode::TargetPathConflict,
+                    json!({ "path": files.first().map(|(p, _)| p.as_str()).unwrap_or_default() }),
+                );
+            }
+            DocFilesWrite::Rejected => {
+                return failed(
+                    DraftFailureCode::PushRejected,
+                    json!({ "branch": project.base_branch }),
+                );
+            }
+        };
+        let cause = self.cause(ARCHITECT_ACTOR);
+        let mut specs = Vec::new();
+        let mut register_problems = Vec::new();
+        for (file_path, content) in &files {
+            let (registered, problem) = self
+                .register_saved(
+                    project,
+                    repo,
+                    file_path,
+                    &commit,
+                    content,
+                    SpecOrigin::Architect,
+                    &cause,
+                )
+                .await
+                .map_err(|e| match e {
+                    EngineError::Port(p) => p,
+                    other => internal(other),
+                })?;
+            if let Some(view) = registered {
+                specs.push(RegisteredSpec {
+                    spec_id: view.spec.id,
+                    revision_id: view.revision.id,
+                    path: file_path.clone(),
+                });
+            }
+            if let Some(problem) = problem {
+                register_problems.push(json!({
+                    "path": file_path,
+                    "code": problem.code,
+                    "params": problem.params,
+                }));
+            }
+        }
+        tracing::info!(
+            spec_draft_id = %d.draft.id,
+            files = files.len(),
+            specs = specs.len(),
+            problems = register_problems.len(),
+            "architect.chat_commit"
+        );
+        Ok(Effect::Draft {
+            input: DraftInput::Committed {
+                commit: Some(commit),
+                spec: None,
+                specs,
+                register_problems,
             },
             events,
         })
@@ -1744,4 +2505,18 @@ fn too_large(bytes: u64) -> LintIssue {
     LintIssue::new(LintCode::FileTooLarge, 1)
         .with("bytes", bytes)
         .with("max_bytes", MAX_ROUND_BYTES)
+}
+
+fn too_large_doc(bytes: u64) -> LintIssue {
+    LintIssue::new(LintCode::FileTooLarge, 1)
+        .with("bytes", bytes)
+        .with("max_bytes", MAX_DOC_BYTES)
+}
+
+fn pathed_issue(issue: &LintIssue, path: &str) -> Value {
+    let mut v = issue_value(issue);
+    if let Value::Object(map) = &mut v {
+        map.insert("path".to_string(), json!(path));
+    }
+    v
 }

@@ -1,7 +1,13 @@
 #![allow(clippy::unwrap_used, reason = "tests fail loudly on a broken setup")]
 
+use std::collections::BTreeSet;
+
+use saka_core::policy::{Effect, Policy, RuleSpec};
 use saka_core::vocab::{DraftLocale, DraftMode, PacketOrigin, TargetKind, WorkKind};
-use saka_engine::packet::{ArchitectInput, PreviousAttempt, render_architect, sources};
+use saka_engine::packet::{
+    ArchitectInput, DOCS_MAP_MAX_BYTES, DOCS_MAP_MAX_ENTRIES, PreviousAttempt, docs_map,
+    render_architect, sources,
+};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -18,7 +24,7 @@ fn input() -> ArchitectInput {
         target_kind: TargetKind::New,
         kind: WorkKind::Feature,
         idea: "Export tasks as CSV.\nKeep it small.\n".into(),
-        target: "docs/specs/export.md".into(),
+        target: Some("docs/specs/export.md".into()),
         selected: vec![
             (
                 "docs/prd.md".into(),
@@ -40,6 +46,7 @@ fn input() -> ArchitectInput {
             "docs/arch.md".into(),
             "docs/prd.md".into(),
         ],
+        docs_map: None,
         code: vec![],
         code_skipped: vec![],
         previous: Some(PreviousAttempt {
@@ -203,4 +210,150 @@ fn the_template_in_the_packet_follows_the_kind_of_work() {
             "only a feature keeps the feature packet"
         );
     }
+}
+
+#[test]
+fn docs_map_orders_project_first_marks_specs_and_always_and_hides_skipped_and_denied() {
+    let policy = Policy::compile(&[RuleSpec {
+        id: "hide-private".into(),
+        effect: Effect::Deny,
+        tools: vec!["Read".into()],
+        paths: vec!["private/**".into(), "docs/secret.md".into()],
+        commands: vec![],
+    }])
+    .unwrap();
+    let paths: Vec<String> = [
+        "README.md",
+        "adr/001.md",
+        "docs/arch.md",
+        "docs/specs/auth.md",
+        "docs/secret.md",
+        "private/keys.md",
+        ".hidden/note.md",
+        "docs/.hidden/note.md",
+        "node_modules/pkg/README.md",
+        "target/doc/a.md",
+        "vendor/lib/doc.md",
+        "dist/out.md",
+        "build/gen.md",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let specs = BTreeSet::from(["docs/specs/auth.md".to_string()]);
+    let always = BTreeSet::from(["docs/arch.md".to_string(), "docs/specs/auth.md".to_string()]);
+    let map = docs_map(&paths, "docs", &specs, &always, &policy);
+    assert!(!map.truncated);
+    assert_eq!(map.entries, 4);
+    assert_eq!(map.total, 4);
+    assert_eq!(
+        map.text,
+        "- docs/arch.md [always]\n\
+         - docs/specs/auth.md [spec] [always]\n\
+         - README.md\n\
+         - adr/001.md\n"
+    );
+    assert_eq!(map.bytes, map.text.len());
+
+    let root_project = docs_map(
+        &[
+            "README.md".into(),
+            "adr/001.md".into(),
+            "docs/arch.md".into(),
+        ],
+        ".",
+        &BTreeSet::new(),
+        &BTreeSet::from(["docs/arch.md".to_string()]),
+        &policy,
+    );
+    assert_eq!(
+        root_project.text,
+        "- README.md\n- adr/001.md\n- docs/arch.md [always]\n"
+    );
+}
+
+#[test]
+fn docs_map_truncates_by_entry_count_and_byte_limit_per_folder() {
+    let policy = Policy::compile(&[]).unwrap();
+    let empty = BTreeSet::new();
+    let paths: Vec<String> = (0..600)
+        .map(|i| {
+            if i < 520 {
+                format!("docs/a/f{i:04}.md")
+            } else {
+                format!("other/b/f{i:04}.md")
+            }
+        })
+        .collect();
+    let map = docs_map(&paths, "docs", &empty, &empty, &policy);
+    assert!(map.truncated);
+    assert_eq!(map.entries, DOCS_MAP_MAX_ENTRIES);
+    assert_eq!(map.total, 600);
+    assert!(map.bytes <= DOCS_MAP_MAX_BYTES);
+    assert!(map.text.contains("- docs/a/ … 20 more\n"), "{}", map.text);
+    assert!(map.text.contains("- other/b/ … 80 more\n"), "{}", map.text);
+
+    let wide: Vec<String> = (0..400)
+        .map(|i| format!("docs/deep/{}/file-{i:04}.md", "x".repeat(200)))
+        .collect();
+    let byte_capped = docs_map(&wide, "docs", &empty, &empty, &policy);
+    assert!(byte_capped.truncated);
+    assert!(byte_capped.entries < 400);
+    assert!(byte_capped.bytes <= DOCS_MAP_MAX_BYTES);
+    assert!(byte_capped.text.contains("… "), "{}", byte_capped.text);
+}
+
+#[test]
+fn targetless_chat_packet_carries_message_docs_map_and_conversation_rules() {
+    let policy = Policy::compile(&[]).unwrap();
+    let map = docs_map(
+        &["docs/specs/auth.md".into(), "adr/001.md".into()],
+        "docs",
+        &BTreeSet::from(["docs/specs/auth.md".to_string()]),
+        &BTreeSet::new(),
+        &policy,
+    );
+    let packet = render_architect(&ArchitectInput {
+        project_name: "tasks".into(),
+        project_path: "docs".into(),
+        base_sha: BASE.into(),
+        locale: DraftLocale::En,
+        mode: DraftMode::Session,
+        target_kind: TargetKind::None,
+        kind: WorkKind::Feature,
+        idea: "What did we decide about retries?".into(),
+        target: None,
+        selected: vec![("adr/001.md".into(), b"# ADR 1\n".to_vec())],
+        always: vec![],
+        unreadable: vec![],
+        index: vec![],
+        docs_map: Some(map),
+        code: vec![],
+        code_skipped: vec![],
+        previous: None,
+        note: None,
+    });
+    assert!(packet.text.contains("no target spec file"));
+    assert!(
+        packet
+            .text
+            .contains("<message>\nWhat did we decide about retries?\n</message>")
+    );
+    assert!(packet.text.contains("Workspace docs map (2 markdown files"));
+    assert!(
+        packet
+            .text
+            .contains("- docs/specs/auth.md [spec]\n- adr/001.md\n")
+    );
+    assert!(
+        packet
+            .text
+            .contains("Search with Glob, Grep, and Read before answering")
+    );
+    assert!(
+        packet
+            .text
+            .contains("If a change outside docs is needed, tell the operator")
+    );
+    assert!(!packet.text.contains("Target file:"));
 }

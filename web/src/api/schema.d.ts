@@ -1188,6 +1188,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/spec-drafts/{spec_draft_id}/close": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["close_spec_draft"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/spec-drafts/{spec_draft_id}/commit": {
     parameters: {
       query?: never;
@@ -1930,19 +1946,19 @@ export interface components {
       repo?: string | null;
     };
     CreateSpecDraftBody: {
-      /** @description Up to 16 distinct docs in the project folder the architect reads first. */
+      /** @description Up to 16 distinct markdown docs the architect reads first (project folder for `new`/`revise`, any path in the workspace repo for `none`). */
       context_paths?: string[];
-      /** @description 1 to 8000 characters after trimming; stored as written. */
+      /** @description 1 to 8000 characters after trimming; stored as written. Opening message when `target_kind` is `none`. */
       idea: string;
-      /** @description `feature` (default), `bugfix`, `refactor`, `chore`, or `security_patch`: picks the spec template the architect fills. */
+      /** @description `feature` (default), `bugfix`, `refactor`, `chore`, or `security_patch`: picks the spec template the architect fills. Not allowed when `target_kind` is `none`. */
       kind?: string | null;
       /** @description `en` (default) or `id`: the template and the language of the prose. */
       locale?: string | null;
       /** @description `draft` (default) or `session`. */
       mode?: string | null;
-      /** @description The new spec file from the repo root, inside the project folder, ending in `.md`. */
-      path: string;
-      /** @description `new` (default) or `revise`: `revise` needs `path` to exist on the base branch. */
+      /** @description The target spec file from the repo root, inside the project folder, ending in `.md`. Omitted when `target_kind` is `none`. */
+      path?: string | null;
+      /** @description `new` (default), `revise`, or `none`: `revise` needs `path` to exist on the base branch; `none` requires `mode = session` and no `path` or `kind`. */
       target_kind?: string | null;
     };
     /** @enum {string} */
@@ -2733,6 +2749,8 @@ export interface components {
        */
       line: number;
       params: unknown;
+      /** @description File path for multi-file lint rounds (`scope = changes`). */
+      path?: string | null;
       /** @description `error` blocks approve; `warning` does not. */
       severity?: string;
     };
@@ -2756,6 +2774,8 @@ export interface components {
       size: number;
     };
     MessageSpecDraftBody: {
+      /** @description Up to 8 distinct markdown paths in the workspace repo to point the architect at. */
+      attachments?: string[];
       /** @description 1 to 4000 characters; sent to the architect as the next turn. */
       text: string;
     };
@@ -3084,10 +3104,10 @@ export interface components {
     Page_SpecDraft: {
       items: {
         attempt?: components["schemas"]["SpecDraftAttempt"] | null;
-        /** @description Subset of `retry`, `cancel`, and, while `awaiting_operator`, `message`, `commit` (only when the lint passes and no question is open) and `discard`. */
+        /** @description Subset of `retry`, `cancel`, and, while `awaiting_operator`, `message`, `commit`, `close`, and `discard`. */
         available_actions: string[];
         budget?: components["schemas"]["SpecDraftBudget"] | null;
-        /** @description The docs commit once `succeeded`, and for `failed` with `register_failed`. */
+        /** @description The docs commit once `succeeded`, and for `failed` with `register_failed`. `null` when a conversation was closed without a commit. */
         commit?: string | null;
         context_paths: string[];
         created_at: string;
@@ -3102,6 +3122,8 @@ export interface components {
         id: string;
         /** @description As the operator wrote it; `null` in lists. */
         idea?: string | null;
+        /** @description When an `awaiting_operator` session expires if unanswered; `null` in every other state. */
+        idle_expires_at?: string | null;
         /**
          * Format: uuid
          * @description The incident the draft proposes a fix for; `null` for every other draft.
@@ -3114,28 +3136,32 @@ export interface components {
         locale: string;
         /** @description `draft` (the architect works alone and Saka commits the first passing file) or `session` (a conversation the operator commits). */
         mode: string;
-        /** @description The new spec file, from the repo root. */
-        path: string;
+        /** @description The target spec file from the repo root; `null` when `target_kind` is `none`. */
+        path?: string | null;
         /** @description `retry | open_written | open_file`; `null` unless `failed`. */
         primary_action?: string | null;
         /** Format: uuid */
         project_id: string;
+        /** @description Per-file spec registration problems reported after a targetless conversation commits; empty otherwise. */
+        register_problems: components["schemas"]["SpecDraftRegisterProblem"][];
         /**
          * Format: int32
          * @description Manual retries so far, at most 3.
          */
         retries: number;
         session?: components["schemas"]["SessionBrief"] | null;
-        /** @description The file name without its extension. */
-        slug: string;
+        /** @description The file name without its extension; `null` when `target_kind` is `none`. */
+        slug?: string | null;
         /**
          * Format: uuid
-         * @description The registered spec once `succeeded`.
+         * @description The registered spec once `succeeded` for `new` and `revise`.
          */
         spec_id?: string | null;
+        /** @description Specs registered when a targetless conversation commits; empty otherwise. */
+        specs: components["schemas"]["SpecDraftRegisteredSpec"][];
         /** @description `queued | preparing | drafting | awaiting_operator | committing | succeeded | failed | cancelled` */
         state: string;
-        /** @description `new` (a new spec file) or `revise` (an edit of the spec file that already exists). */
+        /** @description `new` (a new spec file), `revise` (an edit of an existing spec file), or `none` (a conversation without a target spec). */
         target_kind: string;
         updated_at: string;
         /** Format: int64 */
@@ -3947,10 +3973,10 @@ export interface components {
     /** @description A spec that the architect drafts from an idea, until Saka's lint passes and the file is committed. */
     SpecDraft: {
       attempt?: components["schemas"]["SpecDraftAttempt"] | null;
-      /** @description Subset of `retry`, `cancel`, and, while `awaiting_operator`, `message`, `commit` (only when the lint passes and no question is open) and `discard`. */
+      /** @description Subset of `retry`, `cancel`, and, while `awaiting_operator`, `message`, `commit`, `close`, and `discard`. */
       available_actions: string[];
       budget?: components["schemas"]["SpecDraftBudget"] | null;
-      /** @description The docs commit once `succeeded`, and for `failed` with `register_failed`. */
+      /** @description The docs commit once `succeeded`, and for `failed` with `register_failed`. `null` when a conversation was closed without a commit. */
       commit?: string | null;
       context_paths: string[];
       created_at: string;
@@ -3965,6 +3991,8 @@ export interface components {
       id: string;
       /** @description As the operator wrote it; `null` in lists. */
       idea?: string | null;
+      /** @description When an `awaiting_operator` session expires if unanswered; `null` in every other state. */
+      idle_expires_at?: string | null;
       /**
        * Format: uuid
        * @description The incident the draft proposes a fix for; `null` for every other draft.
@@ -3977,28 +4005,32 @@ export interface components {
       locale: string;
       /** @description `draft` (the architect works alone and Saka commits the first passing file) or `session` (a conversation the operator commits). */
       mode: string;
-      /** @description The new spec file, from the repo root. */
-      path: string;
+      /** @description The target spec file from the repo root; `null` when `target_kind` is `none`. */
+      path?: string | null;
       /** @description `retry | open_written | open_file`; `null` unless `failed`. */
       primary_action?: string | null;
       /** Format: uuid */
       project_id: string;
+      /** @description Per-file spec registration problems reported after a targetless conversation commits; empty otherwise. */
+      register_problems: components["schemas"]["SpecDraftRegisterProblem"][];
       /**
        * Format: int32
        * @description Manual retries so far, at most 3.
        */
       retries: number;
       session?: components["schemas"]["SessionBrief"] | null;
-      /** @description The file name without its extension. */
-      slug: string;
+      /** @description The file name without its extension; `null` when `target_kind` is `none`. */
+      slug?: string | null;
       /**
        * Format: uuid
-       * @description The registered spec once `succeeded`.
+       * @description The registered spec once `succeeded` for `new` and `revise`.
        */
       spec_id?: string | null;
+      /** @description Specs registered when a targetless conversation commits; empty otherwise. */
+      specs: components["schemas"]["SpecDraftRegisteredSpec"][];
       /** @description `queued | preparing | drafting | awaiting_operator | committing | succeeded | failed | cancelled` */
       state: string;
-      /** @description `new` (a new spec file) or `revise` (an edit of the spec file that already exists). */
+      /** @description `new` (a new spec file), `revise` (an edit of an existing spec file), or `none` (a conversation without a target spec). */
       target_kind: string;
       updated_at: string;
       /** Format: int64 */
@@ -4061,12 +4093,14 @@ export interface components {
     };
     SpecDraftChangesLint: {
       findings: components["schemas"]["LintIssue"][];
-      /** @description Whether the target file passed the lint after the last turn. */
+      /** @description Whether the last lint round passed. */
       passed: boolean;
+      /** @description `target | changes` */
+      scope: string;
     };
     SpecDraftContent: {
       /** Format: int32 */
-      attempt: number;
+      attempt?: number | null;
       /** Format: int64 */
       bytes: number;
       /** @description The bytes as written, as UTF-8 (line endings kept). */
@@ -4074,7 +4108,9 @@ export interface components {
       content_hash?: string | null;
       path: string;
       /** Format: int32 */
-      round: number;
+      round?: number | null;
+      /** @description `round` (target lint round) or `worktree` (live changed file in the checkout). */
+      source: string;
     };
     SpecDraftLastRound: {
       /**
@@ -4084,14 +4120,19 @@ export interface components {
       attempt: number;
       /**
        * Format: int64
-       * @description `null` when the file was missing.
+       * @description `null` when the file was missing or `scope = changes`.
        */
       bytes?: number | null;
-      /** @description `sha256:<hex>`; `null` when the file was missing or too large. */
+      /** @description `sha256:<hex>`; `null` when the file was missing, too large, or `scope = changes`. */
       content_hash?: string | null;
       created_at: string;
       /** Format: int32 */
       decisions_open: number;
+      /**
+       * Format: int32
+       * @description Changed markdown file count for `scope = changes`; `null` for `scope = target`.
+       */
+      files?: number | null;
       issues: components["schemas"]["LintIssue"][];
       /** @description `passed | failed | missing` */
       outcome: string;
@@ -4099,6 +4140,8 @@ export interface components {
       parser_version: number;
       /** Format: int32 */
       round: number;
+      /** @description `target | changes` */
+      scope: string;
     };
     SpecDraftLintRound: {
       /**
@@ -4112,6 +4155,11 @@ export interface components {
       created_at: string;
       /** Format: int32 */
       decisions_open: number;
+      /**
+       * Format: int32
+       * @description Changed markdown file count for `scope = changes`; `null` for `scope = target`.
+       */
+      files?: number | null;
       /** @description Same shape as `Spec.lint.issues`, context issues included. */
       issues: components["schemas"]["LintIssue"][];
       /** @description `passed | failed | missing` */
@@ -4120,6 +4168,8 @@ export interface components {
       parser_version: number;
       /** Format: int32 */
       round: number;
+      /** @description `target | changes` */
+      scope: string;
       /** Format: uuid */
       session_id: string;
       /** Format: int32 */
@@ -4151,6 +4201,18 @@ export interface components {
       path?: string | null;
       /** @description What the packet names the document by, for example `docs/prd.md @ <commit>`. */
       source: string;
+    };
+    SpecDraftRegisterProblem: {
+      code: string;
+      params: unknown;
+      path: string;
+    };
+    SpecDraftRegisteredSpec: {
+      path: string;
+      /** Format: uuid */
+      revision_id: string;
+      /** Format: uuid */
+      spec_id: string;
     };
     SpecProblem: {
       /** @description Same codes as registering a spec: `spec_slug_conflict`, `validation_failed`, `scm_unavailable`. */
@@ -7518,6 +7580,38 @@ export interface operations {
       };
     };
   };
+  close_spec_draft: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description 1 to 128 printable ASCII characters */
+        "Idempotency-Key": string;
+      };
+      path: {
+        spec_draft_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SpecDraft"];
+        };
+      };
+      "4XX": {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   commit_spec_draft: {
     parameters: {
       query?: never;
@@ -7556,7 +7650,10 @@ export interface operations {
   };
   get_spec_draft_content: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Markdown path inside the project folder to read from the live checkout; required when `target_kind` is `none`. */
+        path?: string;
+      };
       header?: never;
       path: {
         spec_draft_id: string;

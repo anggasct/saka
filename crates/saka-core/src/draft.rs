@@ -10,8 +10,8 @@ use crate::ids::{
 };
 use crate::job::{Job, JobKind, exhausted_code};
 use crate::model::{
-    AccountQuota, Budget, Coded, Draft, DraftDocument, LintRound, RetryRequest, RoundMark,
-    RunOwner, SpecDraft, SpecDraftAttempt,
+    AccountQuota, Budget, Coded, Draft, DraftDocument, LintRound, RegisteredSpec, RetryRequest,
+    RoundMark, RunOwner, SpecDraft, SpecDraftAttempt,
 };
 use crate::rejection::Rejection;
 use crate::resume;
@@ -26,11 +26,13 @@ use crate::vocab::{
 pub const MANUAL_RETRY_LIMIT: u32 = 3;
 pub const LINT_PASSED: &str = "lint_passed";
 pub const OPERATOR_COMMIT: &str = "operator_commit";
+pub const OPERATOR_CLOSE: &str = "operator_close";
 const TEARDOWN_RETRY_INTERVAL_MS: i64 = 3_600_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DraftConfig {
     pub max_active: usize,
+    pub max_conversations: usize,
     pub lint_rounds: u32,
     pub session_idle_ms: i64,
     pub budget: Budget,
@@ -66,9 +68,10 @@ pub enum DraftInput {
     Session(SessionInput),
     Linted(LintRound),
     Committed {
-        commit: String,
-        spec_id: SpecId,
-        revision_id: SpecRevisionId,
+        commit: Option<String>,
+        spec: Option<(SpecId, SpecRevisionId)>,
+        specs: Vec<RegisteredSpec>,
+        register_problems: Vec<Value>,
     },
     CommitFailed {
         code: DraftFailureCode,
@@ -96,6 +99,9 @@ pub enum DraftInput {
         message: Option<String>,
         check: CommitCheck,
     },
+    Close {
+        check: CommitCheck,
+    },
     Discard {
         reason: String,
     },
@@ -108,16 +114,17 @@ pub enum DraftInput {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommitCheck {
-    pub changed: usize,
+    pub changed: Vec<String>,
     pub moved: Vec<String>,
+    pub findings: Vec<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewDraft {
     pub spec_draft_id: SpecDraftId,
     pub project_id: ProjectId,
-    pub path: String,
-    pub slug: String,
+    pub path: Option<String>,
+    pub slug: Option<String>,
     pub idea: String,
     pub locale: DraftLocale,
     pub mode: DraftMode,
@@ -213,9 +220,10 @@ pub fn decide(
         I::Linted(round) => d.linted(round),
         I::Committed {
             commit,
-            spec_id,
-            revision_id,
-        } => d.committed(commit, spec_id, revision_id),
+            spec,
+            specs,
+            register_problems,
+        } => d.committed(commit, spec, specs, register_problems),
         I::CommitFailed {
             code,
             params,
@@ -231,6 +239,7 @@ pub fn decide(
         I::Cancel { reason } => return d.cancel(reason),
         I::Message { text } => return d.message(text, ctx),
         I::Commit { message, check } => return d.commit(message, check),
+        I::Close { check } => return d.close(check),
         I::Discard { reason } => return d.discard(reason),
         I::JobExhausted { kind, error } => d.job_exhausted(kind, error, ctx),
         I::Tick => d.tick(ctx),
@@ -258,6 +267,10 @@ impl Decider<'_> {
 
     fn conversation(&self) -> bool {
         self.d.draft.mode == DraftMode::Session
+    }
+
+    fn targetless(&self) -> bool {
+        self.d.draft.target_kind == TargetKind::None
     }
 
     fn waiting(&self) -> Result<(), Rejection> {
@@ -442,6 +455,8 @@ impl Decider<'_> {
             session_id: round.session_id,
             turn: round.turn,
             outcome: round.outcome,
+            scope: round.scope,
+            files: round.files,
             bytes: round.bytes,
             content_hash: round.content_hash.clone(),
             issue_codes: issue_codes(&round.issues),
@@ -497,9 +512,10 @@ impl Decider<'_> {
 
     fn committed(
         &self,
-        commit: String,
-        spec_id: SpecId,
-        revision_id: SpecRevisionId,
+        commit: Option<String>,
+        spec: Option<(SpecId, SpecRevisionId)>,
+        specs: Vec<RegisteredSpec>,
+        register_problems: Vec<Value>,
     ) -> Vec<Event> {
         let Some(attempt) = self.d.running_attempt() else {
             return vec![];
@@ -507,12 +523,16 @@ impl Decider<'_> {
         if !self.is(SpecDraftState::Committing) {
             return vec![];
         }
+        let (spec_id, revision_id) = spec.unzip();
         vec![Event::SpecDraftSucceeded {
             spec_draft_id: self.id(),
             attempt_id: attempt.id,
             spec_id,
             revision_id,
             commit,
+            specs,
+            register_problems,
+            closed: false,
         }]
     }
 
@@ -603,9 +623,15 @@ impl Decider<'_> {
             .running_attempt()
             .ok_or_else(|| self.state_rejection())?;
         if self.d.last_round.map(|m| m.outcome) != Some(LintOutcome::Passed) {
-            return Err(Rejection::DraftLintFailed);
+            return if self.targetless() {
+                Err(Rejection::DraftChangesLintFailed {
+                    findings: check.findings,
+                })
+            } else {
+                Err(Rejection::DraftLintFailed)
+            };
         }
-        if check.changed == 0 {
+        if check.changed.is_empty() {
             return Err(Rejection::DraftNoChanges);
         }
         if !check.moved.is_empty() {
@@ -618,6 +644,36 @@ impl Decider<'_> {
             message,
         }];
         events.extend(self.end_session(OPERATOR_COMMIT, json!({ "round": attempt.rounds })));
+        Ok(events)
+    }
+
+    fn close(&self, check: CommitCheck) -> Result<Vec<Event>, Rejection> {
+        if !self.targetless() {
+            return Err(Rejection::DraftNotAConversation);
+        }
+        self.waiting()?;
+        if !check.changed.is_empty() {
+            return Err(Rejection::DraftHasChanges {
+                paths: check.changed,
+            });
+        }
+        if self.d.last_round.and_then(|m| m.files) != Some(0) {
+            return Err(Rejection::DraftHasChanges { paths: Vec::new() });
+        }
+        let Some(attempt) = self.d.running_attempt() else {
+            return Err(self.state_rejection());
+        };
+        let mut events = self.end_session(OPERATOR_CLOSE, json!({}));
+        events.push(Event::SpecDraftSucceeded {
+            spec_draft_id: self.id(),
+            attempt_id: attempt.id,
+            spec_id: None,
+            revision_id: None,
+            commit: None,
+            specs: Vec::new(),
+            register_problems: Vec::new(),
+            closed: true,
+        });
         Ok(events)
     }
 
@@ -761,6 +817,14 @@ pub fn can_commit(d: &Draft) -> bool {
     d.draft.state == SpecDraftState::AwaitingOperator
         && d.last_round.map(|m| m.outcome) == Some(LintOutcome::Passed)
         && !run_view(d).is_some_and(|v| v.asked_decision().is_some())
+        && (d.draft.target_kind != TargetKind::None
+            || d.last_round.is_some_and(|m| m.files.unwrap_or(0) >= 1))
+}
+
+pub fn can_close(d: &Draft) -> bool {
+    d.draft.target_kind == TargetKind::None
+        && d.draft.state == SpecDraftState::AwaitingOperator
+        && d.last_round.is_some_and(|m| m.files == Some(0))
 }
 
 pub fn available_actions(d: &Draft) -> Vec<&'static str> {
@@ -773,6 +837,9 @@ pub fn available_actions(d: &Draft) -> Vec<&'static str> {
         if can_commit(d) {
             actions.push("commit");
         }
+        if can_close(d) {
+            actions.push("close");
+        }
         actions.push("discard");
     }
     if cancellable(d.draft.state) {
@@ -784,6 +851,9 @@ pub fn available_actions(d: &Draft) -> Vec<&'static str> {
 pub fn primary_action(d: &Draft) -> Option<PrimaryAction> {
     let code = failure_code(d).filter(|_| d.draft.state == SpecDraftState::Failed)?;
     let retry = can_retry(d).then_some(PrimaryAction::Retry);
+    if d.draft.target_kind == TargetKind::None {
+        return retry;
+    }
     let written = d.has_content.then_some(PrimaryAction::OpenWritten);
     match code {
         DraftFailureCode::RegisterFailed => Some(PrimaryAction::OpenFile),
@@ -833,6 +903,7 @@ pub fn evolve(draft: Option<Draft>, event: &Event, now: Timestamp) -> Option<Dra
             failure: None,
             spec_id: None,
             commit_sha: None,
+            registered_specs: Vec::new(),
             version: 1,
             created_by: String::new(),
             created_at: now,
@@ -944,6 +1015,8 @@ fn apply(d: &mut Draft, event: &Event, now: Timestamp) {
             session_id,
             turn,
             outcome,
+            scope,
+            files,
             content_hash,
             ..
         } => {
@@ -956,6 +1029,8 @@ fn apply(d: &mut Draft, event: &Event, now: Timestamp) {
                 session_id: *session_id,
                 turn: *turn,
                 outcome: *outcome,
+                scope: *scope,
+                files: *files,
             });
             d.has_content |= content_hash.is_some();
         }
@@ -968,10 +1043,14 @@ fn apply(d: &mut Draft, event: &Event, now: Timestamp) {
             d.draft.awaiting_since = None;
         }
         E::SpecDraftSucceeded {
-            spec_id, commit, ..
+            spec_id,
+            commit,
+            specs,
+            ..
         } => {
-            d.draft.spec_id = Some(*spec_id);
-            d.draft.commit_sha = Some(commit.clone());
+            d.draft.spec_id = *spec_id;
+            d.draft.commit_sha.clone_from(commit);
+            d.draft.registered_specs.clone_from(specs);
             finish(
                 d,
                 SpecDraftState::Succeeded,

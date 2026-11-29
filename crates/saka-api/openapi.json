@@ -4578,6 +4578,54 @@
         }
       }
     },
+    "/api/v1/spec-drafts/{spec_draft_id}/close": {
+      "post": {
+        "tags": [
+          "spec-drafts"
+        ],
+        "operationId": "close_spec_draft",
+        "parameters": [
+          {
+            "name": "spec_draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 128 printable ASCII characters",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpecDraft"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/spec-drafts/{spec_draft_id}/commit": {
       "post": {
         "tags": [
@@ -4650,6 +4698,15 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Markdown path inside the project folder to read from the live checkout; required when `target_kind` is `none`.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -7061,8 +7118,7 @@
       "CreateSpecDraftBody": {
         "type": "object",
         "required": [
-          "idea",
-          "path"
+          "idea"
         ],
         "properties": {
           "context_paths": {
@@ -7070,18 +7126,18 @@
             "items": {
               "type": "string"
             },
-            "description": "Up to 16 distinct docs in the project folder the architect reads first."
+            "description": "Up to 16 distinct markdown docs the architect reads first (project folder for `new`/`revise`, any path in the workspace repo for `none`)."
           },
           "idea": {
             "type": "string",
-            "description": "1 to 8000 characters after trimming; stored as written."
+            "description": "1 to 8000 characters after trimming; stored as written. Opening message when `target_kind` is `none`."
           },
           "kind": {
             "type": [
               "string",
               "null"
             ],
-            "description": "`feature` (default), `bugfix`, `refactor`, `chore`, or `security_patch`: picks the spec template the architect fills."
+            "description": "`feature` (default), `bugfix`, `refactor`, `chore`, or `security_patch`: picks the spec template the architect fills. Not allowed when `target_kind` is `none`."
           },
           "locale": {
             "type": [
@@ -7098,15 +7154,18 @@
             "description": "`draft` (default) or `session`."
           },
           "path": {
-            "type": "string",
-            "description": "The new spec file from the repo root, inside the project folder, ending in `.md`."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The target spec file from the repo root, inside the project folder, ending in `.md`. Omitted when `target_kind` is `none`."
           },
           "target_kind": {
             "type": [
               "string",
               "null"
             ],
-            "description": "`new` (default) or `revise`: `revise` needs `path` to exist on the base branch."
+            "description": "`new` (default), `revise`, or `none`: `revise` needs `path` to exist on the base branch; `none` requires `mode = session` and no `path` or `kind`."
           }
         },
         "additionalProperties": false
@@ -9763,6 +9822,13 @@
             "minimum": 0
           },
           "params": {},
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "File path for multi-file lint rounds (`scope = changes`)."
+          },
           "severity": {
             "type": "string",
             "description": "`error` blocks approve; `warning` does not."
@@ -9817,6 +9883,13 @@
           "text"
         ],
         "properties": {
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Up to 8 distinct markdown paths in the workspace repo to point the architect at."
+          },
           "text": {
             "type": "string",
             "description": "1 to 4000 characters; sent to the architect as the next turn."
@@ -11079,8 +11152,6 @@
               "required": [
                 "id",
                 "project_id",
-                "path",
-                "slug",
                 "locale",
                 "mode",
                 "target_kind",
@@ -11090,6 +11161,8 @@
                 "waiting_on",
                 "available_actions",
                 "retries",
+                "specs",
+                "register_problems",
                 "version",
                 "created_at",
                 "updated_at"
@@ -11111,7 +11184,7 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "Subset of `retry`, `cancel`, and, while `awaiting_operator`, `message`, `commit` (only when the lint passes and no question is open) and `discard`."
+                  "description": "Subset of `retry`, `cancel`, and, while `awaiting_operator`, `message`, `commit`, `close`, and `discard`."
                 },
                 "budget": {
                   "oneOf": [
@@ -11129,7 +11202,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "The docs commit once `succeeded`, and for `failed` with `register_failed`."
+                  "description": "The docs commit once `succeeded`, and for `failed` with `register_failed`. `null` when a conversation was closed without a commit."
                 },
                 "context_paths": {
                   "type": "array",
@@ -11176,6 +11249,13 @@
                   ],
                   "description": "As the operator wrote it; `null` in lists."
                 },
+                "idle_expires_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "When an `awaiting_operator` session expires if unanswered; `null` in every other state."
+                },
                 "incident_id": {
                   "type": [
                     "string",
@@ -11208,8 +11288,11 @@
                   "description": "`draft` (the architect works alone and Saka commits the first passing file) or `session` (a conversation the operator commits)."
                 },
                 "path": {
-                  "type": "string",
-                  "description": "The new spec file, from the repo root."
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The target spec file from the repo root; `null` when `target_kind` is `none`."
                 },
                 "primary_action": {
                   "type": [
@@ -11221,6 +11304,13 @@
                 "project_id": {
                   "type": "string",
                   "format": "uuid"
+                },
+                "register_problems": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SpecDraftRegisterProblem"
+                  },
+                  "description": "Per-file spec registration problems reported after a targetless conversation commits; empty otherwise."
                 },
                 "retries": {
                   "type": "integer",
@@ -11240,8 +11330,11 @@
                   ]
                 },
                 "slug": {
-                  "type": "string",
-                  "description": "The file name without its extension."
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The file name without its extension; `null` when `target_kind` is `none`."
                 },
                 "spec_id": {
                   "type": [
@@ -11249,7 +11342,14 @@
                     "null"
                   ],
                   "format": "uuid",
-                  "description": "The registered spec once `succeeded`."
+                  "description": "The registered spec once `succeeded` for `new` and `revise`."
+                },
+                "specs": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SpecDraftRegisteredSpec"
+                  },
+                  "description": "Specs registered when a targetless conversation commits; empty otherwise."
                 },
                 "state": {
                   "type": "string",
@@ -11257,7 +11357,7 @@
                 },
                 "target_kind": {
                   "type": "string",
-                  "description": "`new` (a new spec file) or `revise` (an edit of the spec file that already exists)."
+                  "description": "`new` (a new spec file), `revise` (an edit of an existing spec file), or `none` (a conversation without a target spec)."
                 },
                 "updated_at": {
                   "type": "string"
@@ -13896,8 +13996,6 @@
         "required": [
           "id",
           "project_id",
-          "path",
-          "slug",
           "locale",
           "mode",
           "target_kind",
@@ -13907,6 +14005,8 @@
           "waiting_on",
           "available_actions",
           "retries",
+          "specs",
+          "register_problems",
           "version",
           "created_at",
           "updated_at"
@@ -13928,7 +14028,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Subset of `retry`, `cancel`, and, while `awaiting_operator`, `message`, `commit` (only when the lint passes and no question is open) and `discard`."
+            "description": "Subset of `retry`, `cancel`, and, while `awaiting_operator`, `message`, `commit`, `close`, and `discard`."
           },
           "budget": {
             "oneOf": [
@@ -13946,7 +14046,7 @@
               "string",
               "null"
             ],
-            "description": "The docs commit once `succeeded`, and for `failed` with `register_failed`."
+            "description": "The docs commit once `succeeded`, and for `failed` with `register_failed`. `null` when a conversation was closed without a commit."
           },
           "context_paths": {
             "type": "array",
@@ -13993,6 +14093,13 @@
             ],
             "description": "As the operator wrote it; `null` in lists."
           },
+          "idle_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When an `awaiting_operator` session expires if unanswered; `null` in every other state."
+          },
           "incident_id": {
             "type": [
               "string",
@@ -14025,8 +14132,11 @@
             "description": "`draft` (the architect works alone and Saka commits the first passing file) or `session` (a conversation the operator commits)."
           },
           "path": {
-            "type": "string",
-            "description": "The new spec file, from the repo root."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The target spec file from the repo root; `null` when `target_kind` is `none`."
           },
           "primary_action": {
             "type": [
@@ -14038,6 +14148,13 @@
           "project_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "register_problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpecDraftRegisterProblem"
+            },
+            "description": "Per-file spec registration problems reported after a targetless conversation commits; empty otherwise."
           },
           "retries": {
             "type": "integer",
@@ -14057,8 +14174,11 @@
             ]
           },
           "slug": {
-            "type": "string",
-            "description": "The file name without its extension."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The file name without its extension; `null` when `target_kind` is `none`."
           },
           "spec_id": {
             "type": [
@@ -14066,7 +14186,14 @@
               "null"
             ],
             "format": "uuid",
-            "description": "The registered spec once `succeeded`."
+            "description": "The registered spec once `succeeded` for `new` and `revise`."
+          },
+          "specs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpecDraftRegisteredSpec"
+            },
+            "description": "Specs registered when a targetless conversation commits; empty otherwise."
           },
           "state": {
             "type": "string",
@@ -14074,7 +14201,7 @@
           },
           "target_kind": {
             "type": "string",
-            "description": "`new` (a new spec file) or `revise` (an edit of the spec file that already exists)."
+            "description": "`new` (a new spec file), `revise` (an edit of an existing spec file), or `none` (a conversation without a target spec)."
           },
           "updated_at": {
             "type": "string"
@@ -14253,6 +14380,7 @@
       "SpecDraftChangesLint": {
         "type": "object",
         "required": [
+          "scope",
           "passed",
           "findings"
         ],
@@ -14265,22 +14393,28 @@
           },
           "passed": {
             "type": "boolean",
-            "description": "Whether the target file passed the lint after the last turn."
+            "description": "Whether the last lint round passed."
+          },
+          "scope": {
+            "type": "string",
+            "description": "`target | changes`"
           }
         }
       },
       "SpecDraftContent": {
         "type": "object",
         "required": [
-          "attempt",
-          "round",
           "path",
           "bytes",
-          "content"
+          "content",
+          "source"
         ],
         "properties": {
           "attempt": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
           },
@@ -14303,9 +14437,16 @@
             "type": "string"
           },
           "round": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "description": "`round` (target lint round) or `worktree` (live changed file in the checkout)."
           }
         }
       },
@@ -14315,6 +14456,7 @@
           "attempt",
           "round",
           "outcome",
+          "scope",
           "decisions_open",
           "parser_version",
           "issues",
@@ -14333,7 +14475,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "`null` when the file was missing.",
+            "description": "`null` when the file was missing or `scope = changes`.",
             "minimum": 0
           },
           "content_hash": {
@@ -14341,7 +14483,7 @@
               "string",
               "null"
             ],
-            "description": "`sha256:<hex>`; `null` when the file was missing or too large."
+            "description": "`sha256:<hex>`; `null` when the file was missing, too large, or `scope = changes`."
           },
           "created_at": {
             "type": "string"
@@ -14349,6 +14491,15 @@
           "decisions_open": {
             "type": "integer",
             "format": "int32",
+            "minimum": 0
+          },
+          "files": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Changed markdown file count for `scope = changes`; `null` for `scope = target`.",
             "minimum": 0
           },
           "issues": {
@@ -14370,6 +14521,10 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "scope": {
+            "type": "string",
+            "description": "`target | changes`"
           }
         }
       },
@@ -14381,6 +14536,7 @@
           "session_id",
           "turn",
           "outcome",
+          "scope",
           "parser_version",
           "decisions_open",
           "issues",
@@ -14415,6 +14571,15 @@
             "format": "int32",
             "minimum": 0
           },
+          "files": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Changed markdown file count for `scope = changes`; `null` for `scope = target`.",
+            "minimum": 0
+          },
           "issues": {
             "type": "array",
             "items": {
@@ -14435,6 +14600,10 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "scope": {
+            "type": "string",
+            "description": "`target | changes`"
           },
           "session_id": {
             "type": "string",
@@ -14533,6 +14702,44 @@
           "source": {
             "type": "string",
             "description": "What the packet names the document by, for example `docs/prd.md @ <commit>`."
+          }
+        }
+      },
+      "SpecDraftRegisterProblem": {
+        "type": "object",
+        "required": [
+          "path",
+          "code",
+          "params"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "params": {},
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "SpecDraftRegisteredSpec": {
+        "type": "object",
+        "required": [
+          "spec_id",
+          "revision_id",
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "revision_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "spec_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },

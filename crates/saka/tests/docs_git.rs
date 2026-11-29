@@ -737,3 +737,87 @@ async fn several_files_become_one_commit_and_one_stale_file_commits_nothing() {
         "{again:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mixed_note_new_spec_and_revised_spec_land_as_one_commit() {
+    let w = World::new();
+    let existing_spec = "docs/specs/existing.md";
+    let initial = b"---\nsaka: spec\n---\n# Existing\n\n## Acceptance criteria\n\n- **AC-01**: old.\n\n## Done when\n\n- `make test`\n";
+    let seeded = w.write(existing_spec, initial, DocExpect::Absent).await;
+    let DocWrite::Committed {
+        commit: base_commit,
+        blob: existing_blob,
+        ..
+    } = seeded
+    else {
+        panic!("expected seed commit, got {seeded:?}");
+    };
+    let revised = b"---\nsaka: spec\n---\n# Existing\n\n## Acceptance criteria\n\n- **AC-01**: updated.\n\n## Done when\n\n- `make test`\n";
+    let new_spec = b"---\nsaka: spec\n---\n# Fresh\n\n## Acceptance criteria\n\n- **AC-01**: fresh.\n\n## Done when\n\n- `make test`\n";
+    let note = b"# Decision notes\n\nCaptured from chat.\n";
+    let out = w
+        .docs
+        .commit_files(&DocFilesCommit {
+            repo: w.repo.clone(),
+            branch: "main".into(),
+            files: vec![
+                DocFileWrite {
+                    path: "docs/notes/chat.md".into(),
+                    bytes: note.to_vec(),
+                    expect: DocExpect::Absent,
+                },
+                DocFileWrite {
+                    path: "docs/specs/fresh.md".into(),
+                    bytes: new_spec.to_vec(),
+                    expect: DocExpect::Absent,
+                },
+                DocFileWrite {
+                    path: existing_spec.into(),
+                    bytes: revised.to_vec(),
+                    expect: DocExpect::Blob(existing_blob),
+                },
+            ],
+            message: Some("docs: capture chat updates".into()),
+            author: GitIdentity {
+                name: "Saka Agent".into(),
+                email: "agent@saka.invalid".into(),
+            },
+            at: AT,
+        })
+        .await
+        .unwrap();
+    let DocFilesWrite::Committed {
+        commit,
+        parent,
+        files,
+        ..
+    } = out
+    else {
+        panic!("{out:?}");
+    };
+    assert_eq!(parent, base_commit);
+    assert_eq!(commit, w.tip());
+    assert_eq!(files.len(), 3);
+    assert_eq!(
+        git(
+            &w.remote,
+            &["diff-tree", "--no-commit-id", "--name-only", "-r", &commit]
+        ),
+        "docs/notes/chat.md\ndocs/specs/existing.md\ndocs/specs/fresh.md"
+    );
+    assert_eq!(
+        git_bytes(&w.remote, &["cat-file", "blob", "main:docs/notes/chat.md"]),
+        note
+    );
+    assert_eq!(
+        git_bytes(&w.remote, &["cat-file", "blob", "main:docs/specs/fresh.md"]),
+        new_spec
+    );
+    assert_eq!(
+        git_bytes(
+            &w.remote,
+            &["cat-file", "blob", "main:docs/specs/existing.md"]
+        ),
+        revised
+    );
+}

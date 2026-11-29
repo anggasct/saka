@@ -439,6 +439,9 @@ pub struct LintIssue {
     pub severity: String,
     /// 1-based line in the spec file.
     pub line: u32,
+    /// File path for multi-file lint rounds (`scope = changes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     pub params: Value,
 }
 
@@ -1597,22 +1600,36 @@ impl WorkItemDetail {
     }
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SpecDraftRegisteredSpec {
+    pub spec_id: Uuid,
+    pub revision_id: Uuid,
+    pub path: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SpecDraftRegisterProblem {
+    pub path: String,
+    pub code: String,
+    pub params: Value,
+}
+
 /// A spec that the architect drafts from an idea, until Saka's lint passes and the file is committed.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SpecDraft {
     pub id: Uuid,
     pub project_id: Uuid,
-    /// The new spec file, from the repo root.
-    pub path: String,
-    /// The file name without its extension.
-    pub slug: String,
+    /// The target spec file from the repo root; `null` when `target_kind` is `none`.
+    pub path: Option<String>,
+    /// The file name without its extension; `null` when `target_kind` is `none`.
+    pub slug: Option<String>,
     /// As the operator wrote it; `null` in lists.
     pub idea: Option<String>,
     /// `en | id`
     pub locale: String,
     /// `draft` (the architect works alone and Saka commits the first passing file) or `session` (a conversation the operator commits).
     pub mode: String,
-    /// `new` (a new spec file) or `revise` (an edit of the spec file that already exists).
+    /// `new` (a new spec file), `revise` (an edit of an existing spec file), or `none` (a conversation without a target spec).
     pub target_kind: String,
     /// `feature | bugfix | refactor | chore | security_patch`: the kind of work the spec describes; the architect writes its template.
     pub kind: String,
@@ -1637,14 +1654,20 @@ pub struct SpecDraft {
     pub failure: Option<Failure>,
     /// `retry | open_written | open_file`; `null` unless `failed`.
     pub primary_action: Option<String>,
-    /// Subset of `retry`, `cancel`, and, while `awaiting_operator`, `message`, `commit` (only when the lint passes and no question is open) and `discard`.
+    /// Subset of `retry`, `cancel`, and, while `awaiting_operator`, `message`, `commit`, `close`, and `discard`.
     pub available_actions: Vec<String>,
     /// Manual retries so far, at most 3.
     pub retries: u32,
-    /// The registered spec once `succeeded`.
+    /// The registered spec once `succeeded` for `new` and `revise`.
     pub spec_id: Option<Uuid>,
-    /// The docs commit once `succeeded`, and for `failed` with `register_failed`.
+    /// Specs registered when a targetless conversation commits; empty otherwise.
+    pub specs: Vec<SpecDraftRegisteredSpec>,
+    /// Per-file spec registration problems reported after a targetless conversation commits; empty otherwise.
+    pub register_problems: Vec<SpecDraftRegisterProblem>,
+    /// The docs commit once `succeeded`, and for `failed` with `register_failed`. `null` when a conversation was closed without a commit.
     pub commit: Option<String>,
+    /// When an `awaiting_operator` session expires if unanswered; `null` in every other state.
+    pub idle_expires_at: Option<String>,
     pub version: u64,
     pub created_at: String,
     pub updated_at: String,
@@ -1678,9 +1701,13 @@ pub struct SpecDraftLastRound {
     pub round: u32,
     /// `passed | failed | missing`
     pub outcome: String,
-    /// `null` when the file was missing.
+    /// `target | changes`
+    pub scope: String,
+    /// Changed markdown file count for `scope = changes`; `null` for `scope = target`.
+    pub files: Option<u32>,
+    /// `null` when the file was missing or `scope = changes`.
     pub bytes: Option<u64>,
-    /// `sha256:<hex>`; `null` when the file was missing or too large.
+    /// `sha256:<hex>`; `null` when the file was missing, too large, or `scope = changes`.
     pub content_hash: Option<String>,
     pub decisions_open: u32,
     pub parser_version: u32,
@@ -1697,6 +1724,10 @@ pub struct SpecDraftLintRound {
     pub turn: u32,
     /// `passed | failed | missing`
     pub outcome: String,
+    /// `target | changes`
+    pub scope: String,
+    /// Changed markdown file count for `scope = changes`; `null` for `scope = target`.
+    pub files: Option<u32>,
     pub bytes: Option<u64>,
     pub content_hash: Option<String>,
     pub parser_version: u32,
@@ -1745,7 +1776,9 @@ pub struct SpecDraftChange {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SpecDraftChangesLint {
-    /// Whether the target file passed the lint after the last turn.
+    /// `target | changes`
+    pub scope: String,
+    /// Whether the last lint round passed.
     pub passed: bool,
     pub findings: Vec<LintIssue>,
 }
@@ -1764,6 +1797,7 @@ impl SpecDraftChanges {
                 })
                 .collect(),
             lint: SpecDraftChangesLint {
+                scope: v.scope.as_str().to_string(),
                 passed: v.passed,
                 findings: issues_of(&v.findings),
             },
@@ -1771,15 +1805,24 @@ impl SpecDraftChanges {
     }
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct SpecDraftContentQuery {
+    /// Markdown path inside the project folder to read from the live checkout; required when `target_kind` is `none`.
+    pub path: Option<String>,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SpecDraftContent {
-    pub attempt: u32,
-    pub round: u32,
+    pub attempt: Option<u32>,
+    pub round: Option<u32>,
     pub path: String,
     pub bytes: u64,
     pub content_hash: Option<String>,
     /// The bytes as written, as UTF-8 (line endings kept).
     pub content: String,
+    /// `round` (target lint round) or `worktree` (live changed file in the checkout).
+    pub source: String,
 }
 
 /// The packet of the latest attempt, as sent to the architect.
@@ -1866,6 +1909,8 @@ impl SpecDraftLintRound {
             session_id: r.session_id.0,
             turn: r.turn,
             outcome: r.outcome.as_str().to_string(),
+            scope: r.scope.as_str().to_string(),
+            files: r.files,
             bytes: r.bytes,
             content_hash: r.content_hash.clone(),
             parser_version: r.parser_version,
@@ -1914,6 +1959,8 @@ impl SpecDraft {
                     attempt: *attempt,
                     round: r.round,
                     outcome: r.outcome.as_str().to_string(),
+                    scope: r.scope.as_str().to_string(),
+                    files: r.files,
                     bytes: r.bytes,
                     content_hash: r.content_hash.clone(),
                     decisions_open: r.decisions_open,
@@ -1947,7 +1994,37 @@ impl SpecDraft {
             available_actions: v.actions.iter().map(|a| (*a).to_string()).collect(),
             retries: d.retries,
             spec_id: d.spec_id.map(|x| x.0),
+            specs: d
+                .registered_specs
+                .iter()
+                .map(|s| SpecDraftRegisteredSpec {
+                    spec_id: s.spec_id.0,
+                    revision_id: s.revision_id.0,
+                    path: s.path.clone(),
+                })
+                .collect(),
+            register_problems: v
+                .register_problems
+                .iter()
+                .map(|p| SpecDraftRegisterProblem {
+                    path: p
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    code: p
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    params: p
+                        .get("params")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({})),
+                })
+                .collect(),
             commit: d.commit_sha.clone(),
+            idle_expires_at: opt_time(v.idle_expires_at),
             version: d.version,
             created_at: time(d.created_at),
             updated_at: time(d.updated_at),
@@ -1965,6 +2042,7 @@ impl SpecDraftContent {
             bytes: v.bytes,
             content_hash: v.content_hash.clone(),
             content: v.content.clone(),
+            source: v.source.to_string(),
         }
     }
 }
@@ -3074,11 +3152,12 @@ pub struct PrimaryActionBody {
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateSpecDraftBody {
-    /// 1 to 8000 characters after trimming; stored as written.
+    /// 1 to 8000 characters after trimming; stored as written. Opening message when `target_kind` is `none`.
     pub idea: String,
-    /// The new spec file from the repo root, inside the project folder, ending in `.md`.
-    pub path: String,
-    /// Up to 16 distinct docs in the project folder the architect reads first.
+    /// The target spec file from the repo root, inside the project folder, ending in `.md`. Omitted when `target_kind` is `none`.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Up to 16 distinct markdown docs the architect reads first (project folder for `new`/`revise`, any path in the workspace repo for `none`).
     #[serde(default)]
     pub context_paths: Vec<String>,
     /// `en` (default) or `id`: the template and the language of the prose.
@@ -3087,10 +3166,10 @@ pub struct CreateSpecDraftBody {
     /// `draft` (default) or `session`.
     #[serde(default)]
     pub mode: Option<String>,
-    /// `new` (default) or `revise`: `revise` needs `path` to exist on the base branch.
+    /// `new` (default), `revise`, or `none`: `revise` needs `path` to exist on the base branch; `none` requires `mode = session` and no `path` or `kind`.
     #[serde(default)]
     pub target_kind: Option<String>,
-    /// `feature` (default), `bugfix`, `refactor`, `chore`, or `security_patch`: picks the spec template the architect fills.
+    /// `feature` (default), `bugfix`, `refactor`, `chore`, or `security_patch`: picks the spec template the architect fills. Not allowed when `target_kind` is `none`.
     #[serde(default)]
     pub kind: Option<String>,
 }
@@ -3100,6 +3179,9 @@ pub struct CreateSpecDraftBody {
 pub struct MessageSpecDraftBody {
     /// 1 to 4000 characters; sent to the architect as the next turn.
     pub text: String,
+    /// Up to 8 distinct markdown paths in the workspace repo to point the architect at.
+    #[serde(default)]
+    pub attachments: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]

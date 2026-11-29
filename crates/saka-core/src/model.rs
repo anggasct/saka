@@ -18,10 +18,10 @@ use crate::time::Timestamp;
 use crate::vocab::{
     Autonomy, BlockerCode, BlockerResolution, BudgetDimension, ChangeRole, ChangeState,
     ContextOrigin, DecisionState, DocsMode, DraftAttemptState, DraftLocale, DraftMode, Effect,
-    EnvironmentState, ExternalCause, GateOutcome, GateSource, InterruptBy, LintOutcome, MatchKind,
-    PacketOrigin, PermissionState, RegressionOutcome, ResumeCause, ReviewBasis, ReviewEvent,
-    ReviewOutcome, SessionState, SpecDraftState, SpecOrigin, SpecState, Stage, StagePhase,
-    StageRunState, TargetKind, Tool, Trigger, WorkItemOrigin, WorkItemState, WorkKind,
+    EnvironmentState, ExternalCause, GateOutcome, GateSource, InterruptBy, LintOutcome, LintScope,
+    MatchKind, PacketOrigin, PermissionState, RegressionOutcome, ResumeCause, ReviewBasis,
+    ReviewEvent, ReviewOutcome, SessionState, SpecDraftState, SpecOrigin, SpecState, Stage,
+    StagePhase, StageRunState, TargetKind, Tool, Trigger, WorkItemOrigin, WorkItemState, WorkKind,
 };
 use crate::workflow::Workflow;
 
@@ -1037,12 +1037,19 @@ pub struct DraftDocument {
     pub content_hash: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisteredSpec {
+    pub spec_id: SpecId,
+    pub revision_id: SpecRevisionId,
+    pub path: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpecDraft {
     pub id: SpecDraftId,
     pub project_id: ProjectId,
-    pub path: String,
-    pub slug: String,
+    pub path: Option<String>,
+    pub slug: Option<String>,
     pub idea: String,
     pub locale: DraftLocale,
     pub mode: DraftMode,
@@ -1060,6 +1067,7 @@ pub struct SpecDraft {
     pub failure: Option<Coded>,
     pub spec_id: Option<SpecId>,
     pub commit_sha: Option<String>,
+    pub registered_specs: Vec<RegisteredSpec>,
     pub version: u64,
     pub created_by: String,
     pub created_at: Timestamp,
@@ -1096,6 +1104,8 @@ pub struct LintRound {
     pub session_id: SessionId,
     pub turn: u32,
     pub outcome: LintOutcome,
+    pub scope: LintScope,
+    pub files: Option<u32>,
     pub bytes: Option<u64>,
     pub content: Option<Vec<u8>>,
     pub content_hash: Option<String>,
@@ -1112,6 +1122,8 @@ pub struct RoundMark {
     pub session_id: SessionId,
     pub turn: u32,
     pub outcome: LintOutcome,
+    pub scope: LintScope,
+    pub files: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

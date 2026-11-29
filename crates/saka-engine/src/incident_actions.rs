@@ -118,12 +118,12 @@ impl Engine {
         self.create_spec_draft(
             project.id,
             NewSpecDraft {
-                path,
+                path: Some(path),
                 idea,
                 locale: DraftLocale::En,
                 mode: DraftMode::Draft,
                 target_kind: TargetKind::New,
-                kind: WorkKind::Bugfix,
+                kind: Some(WorkKind::Bugfix),
                 context_paths: Vec::new(),
                 deployment_id: None,
                 incident_id: Some(id),

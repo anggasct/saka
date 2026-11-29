@@ -1,6 +1,9 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use saka_core::model::{ContextRef, DraftDocument};
+use saka_core::paths::is_inside_project;
+use saka_core::policy::{Policy, read_denied};
 use saka_core::vocab::{
     ContextOrigin, DocsMode, DraftLocale, DraftMode, PacketOrigin, TargetKind, Tool, WorkKind,
 };
@@ -351,6 +354,168 @@ pub const ARCHITECT_MAX_DOCUMENTS: usize = 32;
 pub const ARCHITECT_MAX_BYTES: u64 = 256 * 1024;
 pub const ARCHITECT_MAX_INDEX: usize = 500;
 pub const ARCHITECT_MAX_ISSUES: usize = 50;
+pub const DOCS_MAP_MAX_ENTRIES: usize = 500;
+pub const DOCS_MAP_MAX_BYTES: usize = 64 * 1024;
+const SKIPPED_DIRS: &[&str] = &["node_modules", "target", "vendor", "dist", "build"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocsMap {
+    pub text: String,
+    pub entries: usize,
+    pub total: usize,
+    pub truncated: bool,
+    pub bytes: usize,
+}
+
+fn skip_docs_map_path(path: &str) -> bool {
+    let Some((dir, _)) = path.rsplit_once('/') else {
+        return false;
+    };
+    dir.split('/')
+        .any(|seg| seg.starts_with('.') || SKIPPED_DIRS.contains(&seg))
+}
+
+fn render_map_slice(items: &[(String, String)], take: usize) -> String {
+    let mut out = String::new();
+    for (_, line) in &items[..take] {
+        out.push_str(line);
+    }
+    if take < items.len() {
+        let mut order: Vec<Option<&str>> = Vec::new();
+        let mut counts: BTreeMap<Option<&str>, usize> = BTreeMap::new();
+        for (path, _) in &items[take..] {
+            let folder = path.rsplit_once('/').map(|(dir, _)| dir);
+            if !counts.contains_key(&folder) {
+                order.push(folder);
+            }
+            *counts.entry(folder).or_default() += 1;
+        }
+        for folder in order {
+            let count = counts[&folder];
+            match folder {
+                Some(dir) => {
+                    let _ = writeln!(out, "- {dir}/ … {count} more");
+                }
+                None => {
+                    let _ = writeln!(out, "- … {count} more");
+                }
+            }
+        }
+    }
+    out
+}
+
+#[must_use]
+pub fn docs_map(
+    paths: &[String],
+    project_path: &str,
+    registered_specs: &BTreeSet<String>,
+    always: &BTreeSet<String>,
+    operator: &Policy,
+) -> DocsMap {
+    let mut in_project: Vec<String> = Vec::new();
+    let mut outside: Vec<String> = Vec::new();
+    for path in paths {
+        if skip_docs_map_path(path) || read_denied(operator, path) {
+            continue;
+        }
+        if is_inside_project(project_path, path) {
+            in_project.push(path.clone());
+        } else {
+            outside.push(path.clone());
+        }
+    }
+    in_project.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    in_project.dedup();
+    outside.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    outside.dedup();
+    let items: Vec<(String, String)> = in_project
+        .into_iter()
+        .chain(outside)
+        .map(|path| {
+            let mut line = format!("- {path}");
+            if registered_specs.contains(&path) {
+                line.push_str(" [spec]");
+            }
+            if always.contains(&path) {
+                line.push_str(" [always]");
+            }
+            line.push('\n');
+            (path, line)
+        })
+        .collect();
+    let total = items.len();
+    let full_bytes: usize = items.iter().map(|(_, line)| line.len()).sum();
+    if total <= DOCS_MAP_MAX_ENTRIES && full_bytes <= DOCS_MAP_MAX_BYTES {
+        let mut text = String::with_capacity(full_bytes);
+        for (_, line) in &items {
+            text.push_str(line);
+        }
+        let bytes = text.len();
+        return DocsMap {
+            text,
+            entries: total,
+            total,
+            truncated: false,
+            bytes,
+        };
+    }
+    let max_take = total.min(DOCS_MAP_MAX_ENTRIES);
+    let mut lo = 0usize;
+    let mut hi = max_take;
+    let mut best = 0usize;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        if render_map_slice(&items, mid).len() <= DOCS_MAP_MAX_BYTES {
+            best = mid;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut text = render_map_slice(&items, best);
+    if text.len() > DOCS_MAP_MAX_BYTES {
+        let mut trimmed = String::new();
+        let mut shown_omitted = 0usize;
+        let mut order: Vec<Option<&str>> = Vec::new();
+        let mut counts: BTreeMap<Option<&str>, usize> = BTreeMap::new();
+        for (path, _) in &items[best..] {
+            let folder = path.rsplit_once('/').map(|(dir, _)| dir);
+            if !counts.contains_key(&folder) {
+                order.push(folder);
+            }
+            *counts.entry(folder).or_default() += 1;
+        }
+        let reserve = 40usize;
+        for folder in order {
+            let count = counts[&folder];
+            let line = match folder {
+                Some(dir) => format!("- {dir}/ … {count} more\n"),
+                None => format!("- … {count} more\n"),
+            };
+            if trimmed.len() + line.len() + reserve > DOCS_MAP_MAX_BYTES {
+                let remaining = (total - best).saturating_sub(shown_omitted);
+                if remaining > 0 {
+                    let _ = writeln!(trimmed, "- … {remaining} more");
+                }
+                break;
+            }
+            trimmed.push_str(&line);
+            shown_omitted += count;
+        }
+        text = trimmed;
+    }
+    let bytes = text.len();
+    DocsMap {
+        text,
+        entries: best,
+        total,
+        truncated: true,
+        bytes,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviousAttempt {
@@ -386,11 +551,12 @@ pub struct ArchitectInput {
     pub target_kind: TargetKind,
     pub kind: WorkKind,
     pub idea: String,
-    pub target: String,
+    pub target: Option<String>,
     pub selected: Vec<(String, Vec<u8>)>,
     pub always: Vec<(String, Vec<u8>)>,
     pub unreadable: Vec<String>,
     pub index: Vec<String>,
+    pub docs_map: Option<DocsMap>,
     pub code: Vec<CodeEntry>,
     pub code_skipped: Vec<CodeSkip>,
     pub previous: Option<PreviousAttempt>,
@@ -491,7 +657,7 @@ pub fn render_architect(input: &ArchitectInput) -> ArchitectPacket {
             content_hash: content_hash(content),
         });
     }
-    let mut seen: Vec<&str> = vec![input.target.as_str()];
+    let mut seen: Vec<&str> = input.target.as_deref().into_iter().collect();
     let mut wanted: Vec<(&str, PacketOrigin, &[u8])> = Vec::new();
     for (path, content) in &input.selected {
         if !seen.contains(&path.as_str()) {
@@ -539,25 +705,38 @@ pub fn render_architect(input: &ArchitectInput) -> ArchitectPacket {
     text.push_str("</documents>\n\n");
 
     let conversation = input.mode == DraftMode::Session;
+    let targetless = input.target_kind == TargetKind::None;
     let revising = input.target_kind == TargetKind::Revise;
-    let _ = writeln!(
-        text,
-        "You are the architect for project \"{}\". {} from the idea below.{}",
-        input.project_name,
-        if revising {
-            "Revise the existing spec in this repository"
-        } else {
-            "Write one new spec in this repository"
-        },
-        if conversation {
-            " The operator reads your work after every turn and replies, so this is a conversation."
-        } else {
-            ""
-        }
-    );
-    text.push_str(
-        "Document 1 is the spec template and document 2 is the spec format and its lint rules.",
-    );
+    let target = input.target.as_deref().unwrap_or_default();
+    if targetless {
+        let _ = writeln!(
+            text,
+            "You are the architect for project \"{}\". This is a conversation with the operator about the project's docs, with no target spec file. The operator reads your reply after every turn and responds.",
+            input.project_name
+        );
+        text.push_str(
+            "Document 1 is the spec template and document 2 is the spec format and its lint rules (use them whenever you write or update a spec).",
+        );
+    } else {
+        let _ = writeln!(
+            text,
+            "You are the architect for project \"{}\". {} from the idea below.{}",
+            input.project_name,
+            if revising {
+                "Revise the existing spec in this repository"
+            } else {
+                "Write one new spec in this repository"
+            },
+            if conversation {
+                " The operator reads your work after every turn and replies, so this is a conversation."
+            } else {
+                ""
+            }
+        );
+        text.push_str(
+            "Document 1 is the spec template and document 2 is the spec format and its lint rules.",
+        );
+    }
     match documents.len() - 2 {
         0 => {}
         1 => {
@@ -576,32 +755,49 @@ pub fn render_architect(input: &ArchitectInput) -> ArchitectPacket {
             );
         }
     }
-    let _ = write!(
-        text,
-        "\n\nIdea:\n<idea>\n{}\n</idea>\n\nTarget file: {}{}\nLanguage: write the prose in {}. Headings and column names stay the English keywords from document 2.\n\n",
-        input.idea.trim_end_matches('\n'),
-        input.target,
-        if revising {
-            " (it already exists in your checkout; read it and edit it in place, keeping what the idea does not change)"
-        } else {
-            ""
-        },
-        language(input.locale)
-    );
-    let mut index: Vec<&String> = input.index.iter().collect();
-    index.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-    let _ = writeln!(
-        text,
-        "Project docs ({} markdown files under {} at {}):",
-        index.len(),
-        input.project_path,
-        input.base_sha
-    );
-    for path in index.iter().take(ARCHITECT_MAX_INDEX) {
-        let _ = writeln!(text, "- {path}");
-    }
-    if index.len() > ARCHITECT_MAX_INDEX {
-        let _ = writeln!(text, "- …and {} more", index.len() - ARCHITECT_MAX_INDEX);
+    if targetless {
+        let _ = write!(
+            text,
+            "\n\nMessage:\n<message>\n{}\n</message>\n\nLanguage: write the prose in {}. Headings and column names in specs stay the English keywords from document 2.\n\n",
+            input.idea.trim_end_matches('\n'),
+            language(input.locale)
+        );
+        if let Some(map) = &input.docs_map {
+            let _ = writeln!(
+                text,
+                "Workspace docs map ({} markdown files at {}, project folder {} first; [spec] = registered spec, [always] = always context):",
+                map.total, input.base_sha, input.project_path
+            );
+            text.push_str(&map.text);
+        }
+    } else {
+        let _ = write!(
+            text,
+            "\n\nIdea:\n<idea>\n{}\n</idea>\n\nTarget file: {}{}\nLanguage: write the prose in {}. Headings and column names stay the English keywords from document 2.\n\n",
+            input.idea.trim_end_matches('\n'),
+            target,
+            if revising {
+                " (it already exists in your checkout; read it and edit it in place, keeping what the idea does not change)"
+            } else {
+                ""
+            },
+            language(input.locale)
+        );
+        let mut index: Vec<&String> = input.index.iter().collect();
+        index.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        let _ = writeln!(
+            text,
+            "Project docs ({} markdown files under {} at {}):",
+            index.len(),
+            input.project_path,
+            input.base_sha
+        );
+        for path in index.iter().take(ARCHITECT_MAX_INDEX) {
+            let _ = writeln!(text, "- {path}");
+        }
+        if index.len() > ARCHITECT_MAX_INDEX {
+            let _ = writeln!(text, "- …and {} more", index.len() - ARCHITECT_MAX_INDEX);
+        }
     }
     if !omitted.is_empty() {
         let _ = writeln!(
@@ -638,8 +834,8 @@ pub fn render_architect(input: &ArchitectInput) -> ArchitectPacket {
             "Previous attempt {} stopped: {}.",
             previous.attempt, previous.code
         );
-        if previous.seeded {
-            let _ = write!(text, " {} already contains what it wrote.", input.target);
+        if previous.seeded && !target.is_empty() {
+            let _ = write!(text, " {target} already contains what it wrote.");
         }
         let blocking = blocking_issues(&previous.issues);
         if blocking.is_empty() {
@@ -653,39 +849,49 @@ pub fn render_architect(input: &ArchitectInput) -> ArchitectPacket {
     if let Some(note) = &input.note {
         let _ = write!(text, "Operator note:\n{}\n\n", note.trim_end_matches('\n'));
     }
-    let writing = if conversation {
-        format!(
-            "- Write the spec to {target}. You may also create or edit other markdown files under {project}, for example docs the spec depends on. Every other write is refused.\n",
-            target = input.target,
-            project = input.project_path
-        )
-    } else {
-        format!(
-            "- Write the spec only to {target}. Every other write is refused.\n",
-            target = input.target
-        )
-    };
-    let ending = if conversation {
-        "- Do not commit. End your turn when you have done what the operator asked. Saka checks the file after every turn and shows the operator the result; the operator answers with a message or commits. Keep the file complete at the end of every turn.\n"
-    } else {
-        "- Do not commit. When the file is complete, end your turn. Saka checks it and tells you what to fix.\n"
-    };
     let code_rule = if input.code.is_empty() {
         ""
     } else {
         "- Read the code checkouts listed above too. For the current behavior, quote file:line from them and name the commit you read.\n"
     };
-    let _ = write!(
-        text,
-        "Rules:\n\
-         - Read any file in this repository that helps. You cannot run commands or use the web.\n\
-         {code_rule}\
-         {writing}\
-         - Follow document 2 exactly and start from document 1.\n\
-         - For each material technical decision the docs do not settle, add a question under \"## Decisions\" with two or three options, the recommended option first and marked \"(recommended)\". Leave every option unchecked; the operator answers.\n\
-         - If you cannot write the spec without the operator's answer to a question about the idea itself, call the `request_decision` tool (`mcp__saka__request_decision`) with two or three options and your recommendation first, then end your turn. The answer arrives as your next message: write it into the spec as the checked option under \"## Decisions\", and carry on. Never ask what the docs or the idea already answer.\n\
-         {ending}"
-    );
+    if targetless {
+        let _ = write!(
+            text,
+            "Rules:\n\
+             - Read any file in this repository that helps. Search with Glob, Grep, and Read before answering, and cite the exact file paths you used. You cannot run commands or use the web.\n\
+             {code_rule}\
+             - You may create or edit markdown files only under {project}. Every other write is refused. If a change outside {project} is needed, tell the operator instead of trying to write it.\n\
+             - If you write or edit a spec (frontmatter `saka: spec` or an already-registered spec), follow document 2 exactly and start from document 1.\n\
+             - If you need the operator's answer to a question before continuing, call the `request_decision` tool (`mcp__saka__request_decision`) with two or three options and your recommendation first, then end your turn. Never ask what the docs already answer.\n\
+             - Do not commit. End your turn when you have answered or made the requested edits. Saka lints any changed specs after every turn and shows the operator the diff; the operator replies, commits, closes, or discards.\n",
+            project = input.project_path
+        );
+    } else {
+        let writing = if conversation {
+            format!(
+                "- Write the spec to {target}. You may also create or edit other markdown files under {project}, for example docs the spec depends on. Every other write is refused.\n",
+                project = input.project_path
+            )
+        } else {
+            format!("- Write the spec only to {target}. Every other write is refused.\n")
+        };
+        let ending = if conversation {
+            "- Do not commit. End your turn when you have done what the operator asked. Saka checks the file after every turn and shows the operator the result; the operator answers with a message or commits. Keep the file complete at the end of every turn.\n"
+        } else {
+            "- Do not commit. When the file is complete, end your turn. Saka checks it and tells you what to fix.\n"
+        };
+        let _ = write!(
+            text,
+            "Rules:\n\
+             - Read any file in this repository that helps. You cannot run commands or use the web.\n\
+             {code_rule}\
+             {writing}\
+             - Follow document 2 exactly and start from document 1.\n\
+             - For each material technical decision the docs do not settle, add a question under \"## Decisions\" with two or three options, the recommended option first and marked \"(recommended)\". Leave every option unchecked; the operator answers.\n\
+             - If you cannot write the spec without the operator's answer to a question about the idea itself, call the `request_decision` tool (`mcp__saka__request_decision`) with two or three options and your recommendation first, then end your turn. The answer arrives as your next message: write it into the spec as the checked option under \"## Decisions\", and carry on. Never ask what the docs or the idea already answer.\n\
+             {ending}"
+        );
+    }
     let sha256 = content_hash(text.as_bytes())
         .trim_start_matches("sha256:")
         .to_string();

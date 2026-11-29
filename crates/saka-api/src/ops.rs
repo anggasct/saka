@@ -508,6 +508,18 @@ pub async fn metrics(State(s): State<AppState>) -> Response {
         );
     }
     t.family(
+        "saka_architect_conversations_total",
+        "counter",
+        "Targetless architect conversations by outcome.",
+    );
+    for (outcome, n) in &m.architect_conversations {
+        t.sample(
+            "saka_architect_conversations_total",
+            &[("outcome", outcome)],
+            n,
+        );
+    }
+    t.family(
         "saka_review_requests_total",
         "counter",
         "Review requests created, by what asked for them.",
