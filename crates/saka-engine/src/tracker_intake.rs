@@ -288,6 +288,10 @@ impl Engine {
                 return Err(crate::register::invalid("external_id", "closed"));
             }
             let provider = self.tracker_provider_name(&entry.integration_id);
+            let repo_id = self
+                .store
+                .read(|c| read::repo_by_name(c, &entry.integration_id, &entry.container_id))?
+                .map(|r| r.id);
             let id = {
                 let _guard = self.locked()?;
                 if let Some(live) = self.store.read(|c| {
@@ -304,7 +308,7 @@ impl Engine {
                         integration_id: &entry.integration_id,
                         provider: &provider,
                         container_id: &entry.container_id,
-                        repo_id: None,
+                        repo_id,
                         summary: &item.summary,
                         cause: TrackerCause::Operator,
                         actor: cause.actor.clone(),

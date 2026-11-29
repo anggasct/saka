@@ -722,11 +722,20 @@ impl Engine {
         if fresh.state != intake.state {
             return Ok(0);
         }
+        let linked_spec = match &input {
+            TrackerInput::SpecReady { spec_id } => Some(*spec_id),
+            _ => None,
+        };
         let mut batch = Batch::new(self.now());
         match self.tracker_step(&mut batch, Some(&fresh), input, cause) {
             Ok(_) => {}
             Err(EngineError::Rejected(_)) => return Ok(0),
             Err(e) => return Err(e),
+        }
+        if let Some(spec_id) = linked_spec
+            && let Some(spec) = self.store.read(|c| read::load_spec(c, spec_id))?
+        {
+            batch.specs.push(spec);
         }
         self.commit(&batch)?;
         Ok(1)

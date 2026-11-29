@@ -59,14 +59,21 @@ impl Engine {
         let mut syncs: Vec<InboxSync> = sources
             .map(|source| {
                 let mut desired = inbox::desired(source, ceilings);
-                if let Source::Spec(spec) = source
-                    && let Some(issue) = self.issue_link(batch, spec.id)
-                {
-                    for item in desired
-                        .iter_mut()
-                        .filter(|d| d.subject == saka_core::vocab::InboxSubject::Spec)
-                    {
-                        item.params["issue"] = issue.clone();
+                if let Source::Spec(spec) = source {
+                    let issue = self.issue_link(batch, spec.id);
+                    let tracker = self.tracker_link(batch, spec.id);
+                    if issue.is_some() || tracker.is_some() {
+                        for item in desired
+                            .iter_mut()
+                            .filter(|d| d.subject == saka_core::vocab::InboxSubject::Spec)
+                        {
+                            if let Some(issue) = &issue {
+                                item.params["issue"] = issue.clone();
+                            }
+                            if let Some(tracker) = &tracker {
+                                item.params["tracker"] = tracker.clone();
+                            }
+                        }
                     }
                 }
                 if let Source::Incident(incident, _) = source {
@@ -143,6 +150,34 @@ impl Engine {
             "number": intake.number,
             "title": intake.title,
             "repo": repo.full_name,
+        }))
+    }
+
+    fn tracker_link(
+        &self,
+        batch: &Batch,
+        spec_id: saka_core::ids::SpecId,
+    ) -> Option<serde_json::Value> {
+        let intake = match batch
+            .tracker_intakes
+            .iter()
+            .find(|i| i.spec_id == Some(spec_id))
+        {
+            Some(found) => found.clone(),
+            None => self
+                .store
+                .read(|c| saka_store::tracker_intake::of_spec(c, spec_id))
+                .ok()
+                .flatten()?,
+        };
+        Some(serde_json::json!({
+            "integration_id": intake.integration_id,
+            "provider": intake.provider,
+            "container_id": intake.container_id,
+            "external_id": intake.external_id,
+            "display_key": intake.display_key,
+            "url": intake.url,
+            "title": intake.title,
         }))
     }
 

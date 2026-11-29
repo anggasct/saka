@@ -476,6 +476,29 @@ fn an_operator_adds_a_plane_item_and_replays_idempotently() {
 }
 
 #[test]
+fn workflow_tracker_pointing_at_a_bound_scm_repo_preserves_repo_id_on_manual_intake() {
+    let wf = format!(
+        "[workflow.tracker]\nintegration_id = \"github\"\ncontainer_id = \"{SHOP_REPO}\"\ntrigger = \"label\"\ntrigger_label = \"saka:intake\"\n"
+    );
+    let api = Api::new(&wf);
+    api.sim.world.open_issue(
+        SHOP_REPO,
+        IssueSpec::new("Keep repo id", "alice").labels(&["bug"]),
+    );
+    let created = api.post(
+        &api.list_url(),
+        "gh-tracker-1",
+        &json!({ "external_id": "1" }),
+    );
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    assert_eq!(created.body["integration_id"], "github");
+    assert_eq!(created.body["container_id"], SHOP_REPO);
+    assert_eq!(created.body["repo"]["name"], "shop");
+    assert_eq!(created.body["repo"]["full_name"], SHOP_REPO);
+    assert_eq!(created.body["item"]["display_key"], "#1");
+}
+
+#[test]
 fn an_operator_puts_an_issue_in_and_checks_errors_and_dismiss_and_retry() {
     let mut api = Api::new(BUGFIX);
     api.sim.world.open_issue(
