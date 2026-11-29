@@ -15,7 +15,7 @@ mod state;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware::{from_fn, from_fn_with_state};
-use axum::routing::{get, post, put};
+use axum::routing::{get, patch, post, put};
 use utoipa::OpenApi;
 
 pub use auth::{AuthSettings, Authenticator};
@@ -51,15 +51,17 @@ pub use state::{ApiConfig, AppState};
         routes::incidents::list_incident_sources, routes::incidents::list_incidents, routes::incidents::get_incident, routes::incidents::draft_incident_fix, routes::incidents::revert_incident, routes::incidents::dismiss_incident,
         hooks::receive_incident, hooks::receive_tracker,
         routes::operations::list_project_hooks, routes::operations::list_hook_runs, routes::operations::get_hook_run, routes::inbox::list_inbox, routes::inbox::inbox_summary, routes::inbox::assign_inbox_item, routes::dismiss_inbox_item, routes::operations::rerun_hook,
-        auth_routes::status, auth_routes::create_pairing, auth_routes::pair, auth_routes::list_devices, auth_routes::revoke_device,
+        auth_routes::status, routes::users::auth_me, auth_routes::create_pairing, auth_routes::pair, auth_routes::list_devices, auth_routes::revoke_device,
         auth_routes::register_start, auth_routes::register_finish, auth_routes::login_start, auth_routes::login_finish, auth_routes::logout, auth_routes::revoke_credential,
+        routes::users::list_users, routes::users::create_invite, routes::users::update_user, routes::users::disable_user, routes::users::enable_user,
+        routes::users::list_project_members, routes::users::set_project_member, routes::users::remove_project_member,
         routes::system::meta, routes::system::events, routes::operations::diagnostics,
         ops::healthz, ops::readyz, ops::metrics,
     ),
     components(schemas(dto::ActivityNotice)),
     tags(
         (name = "projects"), (name = "accounts"), (name = "specs"), (name = "spec-drafts"), (name = "files"), (name = "delivery"), (name = "runtime"), (name = "hooks"), (name = "deployments"), (name = "incidents"), (name = "inbox"),
-        (name = "spec-drafts"), (name = "tracker-intakes"), (name = "system"), (name = "ops"), (name = "auth"),
+        (name = "spec-drafts"), (name = "tracker-intakes"), (name = "system"), (name = "ops"), (name = "auth"), (name = "users"),
     )
 )]
 pub struct ApiDoc;
@@ -421,6 +423,26 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/diagnostics", get(routes::operations::diagnostics))
         .route("/api/v1/events", get(routes::system::events))
         .route("/api/v1/auth/status", get(auth_routes::status))
+        .route("/api/v1/auth/me", get(routes::users::auth_me))
+        .route("/api/v1/users", get(routes::users::list_users))
+        .route("/api/v1/users/invites", post(routes::users::create_invite))
+        .route("/api/v1/users/{user_id}", patch(routes::users::update_user))
+        .route(
+            "/api/v1/users/{user_id}/actions/disable",
+            post(routes::users::disable_user),
+        )
+        .route(
+            "/api/v1/users/{user_id}/actions/enable",
+            post(routes::users::enable_user),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/members",
+            get(routes::users::list_project_members),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/members/{user_id}",
+            put(routes::users::set_project_member).delete(routes::users::remove_project_member),
+        )
         .route("/api/v1/auth/pairings", post(auth_routes::create_pairing))
         .route("/api/v1/auth/pair", post(auth_routes::pair))
         .route(

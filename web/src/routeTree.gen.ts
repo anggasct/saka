@@ -24,6 +24,7 @@ import { Route as SessionsSessionIdRouteImport } from './routes/sessions.$sessio
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
 import { Route as SettingsProjectIdRouteImport } from './routes/settings.$projectId'
 import { Route as SettingsDevicesRouteImport } from './routes/settings.devices'
+import { Route as SettingsUsersRouteImport } from './routes/settings.users'
 import { Route as DeliveryTasksWorkItemIdRouteImport } from './routes/delivery.tasks.$workItemId'
 import { Route as DocsProjectIdDraftsIndexRouteImport } from './routes/docs.$projectId_.drafts.index'
 import { Route as DocsProjectIdDraftsDraftIdRouteImport } from './routes/docs.$projectId_.drafts.$draftId'
@@ -103,6 +104,11 @@ const SettingsDevicesRoute = SettingsDevicesRouteImport.update({
   path: '/settings/devices',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsUsersRoute = SettingsUsersRouteImport.update({
+  id: '/settings/users',
+  path: '/settings/users',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DeliveryTasksWorkItemIdRoute = DeliveryTasksWorkItemIdRouteImport.update({
   id: '/delivery/tasks/$workItemId',
   path: '/delivery/tasks/$workItemId',
@@ -133,6 +139,7 @@ export interface FileRoutesByFullPath {
   '/sessions/$sessionId': typeof SessionsSessionIdRoute
   '/settings/$projectId': typeof SettingsProjectIdRoute
   '/settings/devices': typeof SettingsDevicesRoute
+  '/settings/users': typeof SettingsUsersRoute
   '/delivery/': typeof DeliveryIndexRoute
   '/docs/': typeof DocsIndexRoute
   '/sessions/': typeof SessionsIndexRoute
@@ -153,6 +160,7 @@ export interface FileRoutesByTo {
   '/sessions/$sessionId': typeof SessionsSessionIdRoute
   '/settings/$projectId': typeof SettingsProjectIdRoute
   '/settings/devices': typeof SettingsDevicesRoute
+  '/settings/users': typeof SettingsUsersRoute
   '/delivery': typeof DeliveryIndexRoute
   '/docs': typeof DocsIndexRoute
   '/sessions': typeof SessionsIndexRoute
@@ -174,6 +182,7 @@ export interface FileRoutesById {
   '/sessions/$sessionId': typeof SessionsSessionIdRoute
   '/settings/$projectId': typeof SettingsProjectIdRoute
   '/settings/devices': typeof SettingsDevicesRoute
+  '/settings/users': typeof SettingsUsersRoute
   '/delivery/': typeof DeliveryIndexRoute
   '/docs/': typeof DocsIndexRoute
   '/sessions/': typeof SessionsIndexRoute
@@ -196,6 +205,7 @@ export interface FileRouteTypes {
     | '/sessions/$sessionId'
     | '/settings/$projectId'
     | '/settings/devices'
+    | '/settings/users'
     | '/delivery/'
     | '/docs/'
     | '/sessions/'
@@ -216,6 +226,7 @@ export interface FileRouteTypes {
     | '/sessions/$sessionId'
     | '/settings/$projectId'
     | '/settings/devices'
+    | '/settings/users'
     | '/delivery'
     | '/docs'
     | '/sessions'
@@ -236,6 +247,7 @@ export interface FileRouteTypes {
     | '/sessions/$sessionId'
     | '/settings/$projectId'
     | '/settings/devices'
+    | '/settings/users'
     | '/delivery/'
     | '/docs/'
     | '/sessions/'
@@ -257,6 +269,7 @@ export interface RootRouteChildren {
   SessionsSessionIdRoute: typeof SessionsSessionIdRoute
   SettingsProjectIdRoute: typeof SettingsProjectIdRoute
   SettingsDevicesRoute: typeof SettingsDevicesRoute
+  SettingsUsersRoute: typeof SettingsUsersRoute
   DeliveryIndexRoute: typeof DeliveryIndexRoute
   DocsIndexRoute: typeof DocsIndexRoute
   SessionsIndexRoute: typeof SessionsIndexRoute
@@ -373,6 +386,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsDevicesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/users': {
+      id: '/settings/users'
+      path: '/settings/users'
+      fullPath: '/settings/users'
+      preLoaderRoute: typeof SettingsUsersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/delivery/tasks/$workItemId': {
       id: '/delivery/tasks/$workItemId'
       path: '/delivery/tasks/$workItemId'
@@ -409,6 +429,7 @@ const rootRouteChildren: RootRouteChildren = {
   SessionsSessionIdRoute: SessionsSessionIdRoute,
   SettingsProjectIdRoute: SettingsProjectIdRoute,
   SettingsDevicesRoute: SettingsDevicesRoute,
+  SettingsUsersRoute: SettingsUsersRoute,
   DeliveryIndexRoute: DeliveryIndexRoute,
   DocsIndexRoute: DocsIndexRoute,
   SessionsIndexRoute: SessionsIndexRoute,

@@ -297,6 +297,23 @@ impl Client {
         self.send(req).await
     }
 
+    pub async fn put(&self, path: &str, body: &Value) -> Result<Answer, ExitCode> {
+        let req = self
+            .http
+            .put(format!("{}{path}", self.base))
+            .header("Idempotency-Key", Uuid::now_v7().to_string())
+            .json(body);
+        self.send(req).await
+    }
+
+    pub async fn delete(&self, path: &str) -> Result<Answer, ExitCode> {
+        let req = self
+            .http
+            .delete(format!("{}{path}", self.base))
+            .header("Idempotency-Key", Uuid::now_v7().to_string());
+        self.send(req).await
+    }
+
     fn done(&self, a: &Answer, summary: impl FnOnce(&Value) -> String) -> ExitCode {
         if self.json {
             out(&a.body.to_string());
@@ -608,6 +625,211 @@ impl Client {
             Ok(a) => self.finish(&a, |b| format!("{what} {} revoked", text(&b["id"]))),
             Err(code) => code,
         }
+    }
+
+    pub async fn user_list(&self) -> ExitCode {
+        match self.get("/api/v1/users").await {
+            Ok(a) => self.finish(&a, |body| {
+                body["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|u| {
+                        let status = if u["disabled_at"].is_null() {
+                            "active"
+                        } else {
+                            "disabled"
+                        };
+                        format!(
+                            "{}\t{}\t{}\t{}\t{}",
+                            text(&u["id"]),
+                            text(&u["handle"]),
+                            text(&u["instance_role"]),
+                            status,
+                            text(&u["display_name"])
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }),
+            Err(code) => code,
+        }
+    }
+
+    pub async fn user_invite(
+        &self,
+        handle: &str,
+        display_name: &str,
+        role: &str,
+        projects: &[String],
+    ) -> ExitCode {
+        let mut resolved = Vec::with_capacity(projects.len());
+        for spec in projects {
+            let Some((proj, proj_role)) = spec.rsplit_once(':') else {
+                err(&format!(
+                    "error: invalid_project_role {}",
+                    json!({ "value": spec, "expected": "<project>:<architect|developer|viewer>" })
+                ));
+                return ExitCode::from(2);
+            };
+            if !matches!(proj_role, "architect" | "developer" | "viewer") {
+                err(&format!(
+                    "error: invalid_project_role {}",
+                    json!({ "role": proj_role, "expected": "architect|developer|viewer" })
+                ));
+                return ExitCode::from(2);
+            }
+            let pid = match self.project_id(proj).await {
+                Ok(id) => id,
+                Err(code) => return code,
+            };
+            resolved.push(json!({ "project_id": pid, "role": proj_role }));
+        }
+        let body = json!({
+            "handle": handle,
+            "display_name": display_name,
+            "instance_role": role,
+            "projects": resolved,
+        });
+        match self.post("/api/v1/users/invites", &body, None).await {
+            Ok(a) => self.finish(&a, |b| {
+                format!(
+                    "invite code {}  handle {}  role {}  expires {}",
+                    text(&b["code"]),
+                    text(&b["handle"]),
+                    text(&b["instance_role"]),
+                    text(&b["expires_at"])
+                )
+            }),
+            Err(code) => code,
+        }
+    }
+
+    pub async fn user_disable(&self, user: &str) -> ExitCode {
+        let id = match self.user_id(user).await {
+            Ok(id) => id,
+            Err(code) => return code,
+        };
+        match self
+            .post(
+                &format!("/api/v1/users/{id}/actions/disable"),
+                &json!({}),
+                None,
+            )
+            .await
+        {
+            Ok(a) => self.finish(&a, |b| {
+                format!("user {} {} disabled", text(&b["id"]), text(&b["handle"]))
+            }),
+            Err(code) => code,
+        }
+    }
+
+    pub async fn user_enable(&self, user: &str) -> ExitCode {
+        let id = match self.user_id(user).await {
+            Ok(id) => id,
+            Err(code) => return code,
+        };
+        match self
+            .post(
+                &format!("/api/v1/users/{id}/actions/enable"),
+                &json!({}),
+                None,
+            )
+            .await
+        {
+            Ok(a) => self.finish(&a, |b| {
+                format!("user {} {} enabled", text(&b["id"]), text(&b["handle"]))
+            }),
+            Err(code) => code,
+        }
+    }
+
+    pub async fn user_member_list(&self, project: &str) -> ExitCode {
+        let pid = match self.project_id(project).await {
+            Ok(id) => id,
+            Err(code) => return code,
+        };
+        match self.get(&format!("/api/v1/projects/{pid}/members")).await {
+            Ok(a) => self.finish(&a, |body| {
+                body["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|m| {
+                        format!(
+                            "{}\t{}\t{}\t{}",
+                            text(&m["user_id"]),
+                            text(&m["handle"]),
+                            text(&m["role"]),
+                            text(&m["display_name"])
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }),
+            Err(code) => code,
+        }
+    }
+
+    pub async fn user_member_add(&self, project: &str, user: &str, role: &str) -> ExitCode {
+        let pid = match self.project_id(project).await {
+            Ok(id) => id,
+            Err(code) => return code,
+        };
+        let uid = match self.user_id(user).await {
+            Ok(id) => id,
+            Err(code) => return code,
+        };
+        match self
+            .put(
+                &format!("/api/v1/projects/{pid}/members/{uid}"),
+                &json!({ "role": role }),
+            )
+            .await
+        {
+            Ok(a) => self.finish(&a, |b| {
+                format!("member {} {}", text(&b["handle"]), text(&b["role"]))
+            }),
+            Err(code) => code,
+        }
+    }
+
+    pub async fn user_member_rm(&self, project: &str, user: &str) -> ExitCode {
+        let pid = match self.project_id(project).await {
+            Ok(id) => id,
+            Err(code) => return code,
+        };
+        let uid = match self.user_id(user).await {
+            Ok(id) => id,
+            Err(code) => return code,
+        };
+        match self
+            .delete(&format!("/api/v1/projects/{pid}/members/{uid}"))
+            .await
+        {
+            Ok(a) => self.finish(&a, |_| format!("member {user} removed")),
+            Err(code) => code,
+        }
+    }
+
+    pub(crate) async fn user_id(&self, user: &str) -> Result<String, ExitCode> {
+        if user.parse::<Uuid>().is_ok() {
+            return Ok(user.to_string());
+        }
+        let a = self.get("/api/v1/users").await?;
+        if !a.ok() {
+            return Err(fail(&a));
+        }
+        a.body["items"]
+            .as_array()
+            .and_then(|items| items.iter().find(|u| u["handle"] == user))
+            .and_then(|u| u["id"].as_str())
+            .map(String::from)
+            .ok_or_else(|| {
+                err(&format!("error: not_found {}", json!({ "user": user })));
+                ExitCode::FAILURE
+            })
     }
 
     pub async fn secret_list(&self, project: &str) -> ExitCode {

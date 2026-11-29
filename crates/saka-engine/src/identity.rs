@@ -1,9 +1,9 @@
 use saka_core::event::Event;
 pub use saka_core::identity::Principal;
 use saka_core::identity::{
-    Actor, Credential, DEVICE_TOKEN_PREFIX, Device, Pairing, ProjectMember, SECRET_BYTES,
-    SESSION_TOKEN_PREFIX, TOUCH_INTERVAL_MS, User, name_valid, normalize_code, pairing_code,
-    secret_token, token_shape_valid, user_owner_key,
+    Actor, Credential, DEVICE_TOKEN_PREFIX, Device, InvitePayload, Pairing, ProjectMember,
+    SECRET_BYTES, SESSION_TOKEN_PREFIX, TOUCH_INTERVAL_MS, User, display_name_valid, handle_valid,
+    name_valid, normalize_code, pairing_code, secret_token, token_shape_valid, user_owner_key,
 };
 use saka_core::ids::{CredentialId, DeviceId, LoginSessionId, PairingId, ProjectId, UserId};
 use saka_core::rejection::Rejection;
@@ -12,7 +12,7 @@ use saka_core::time::Timestamp;
 use saka_core::vocab::{DeviceKind, InstanceRole, PairingPurpose, ProjectRole};
 use saka_store::Batch;
 use saka_store::identity::{
-    self as rows, CredentialLogin, NewCredential, NewDevice, NewPairing, NewSession,
+    self as rows, ClaimedPairing, CredentialLogin, NewCredential, NewDevice, NewPairing, NewSession,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -80,6 +80,10 @@ impl Engine {
         Ok(user)
     }
 
+    pub fn next_user_id(&self) -> UserId {
+        UserId(self.new_id())
+    }
+
     pub fn first_owner_id(&self) -> Result<UserId> {
         self.store
             .read(rows::first_owner_id)?
@@ -88,6 +92,341 @@ impl Engine {
 
     pub fn user(&self, id: UserId) -> Result<Option<User>> {
         Ok(self.store.read(|c| rows::user(c, id))?)
+    }
+
+    pub fn users(&self) -> Result<Vec<User>> {
+        Ok(self.store.read(rows::users)?)
+    }
+
+    pub fn teammates(&self, user_id: UserId) -> Result<Vec<User>> {
+        Ok(self.store.read(|c| rows::teammates(c, user_id))?)
+    }
+
+    pub fn project_members(
+        &self,
+        project_id: ProjectId,
+    ) -> Result<Option<Vec<(ProjectMember, User)>>> {
+        self.store
+            .read(|c| {
+                if saka_store::read::load_project(c, project_id)?.is_none() {
+                    return Ok(None);
+                }
+                let members = rows::project_members(c, project_id)?;
+                let mut out = Vec::with_capacity(members.len());
+                for member in members {
+                    if let Some(user) = rows::user(c, member.user_id)? {
+                        out.push((member, user));
+                    }
+                }
+                Ok(Some(out))
+            })
+            .map_err(Into::into)
+    }
+
+    pub fn create_invite(
+        &self,
+        mut payload: InvitePayload,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<PairingIssued> {
+        payload.handle = payload.handle.trim().to_ascii_lowercase();
+        payload.display_name = payload.display_name.trim().to_string();
+        if !handle_valid(&payload.handle) {
+            return Err(EngineError::Invalid {
+                field: "handle",
+                code: "invalid".into(),
+            });
+        }
+        if !display_name_valid(&payload.display_name) {
+            return Err(EngineError::Invalid {
+                field: "display_name",
+                code: "invalid".into(),
+            });
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut deduped = Vec::with_capacity(payload.projects.len());
+        for entry in payload.projects {
+            if seen.insert(entry.project_id) {
+                deduped.push(entry);
+            }
+        }
+        payload.projects = deduped;
+
+        let _guard = self.locked()?;
+        let now = self.now();
+        let (handle_taken, missing_project) = self.store.read(|c| {
+            let taken = rows::user_handle_taken(c, &payload.handle, now)?;
+            let mut missing = false;
+            for entry in &payload.projects {
+                match saka_store::read::load_project(c, entry.project_id)? {
+                    Some(p) if !p.is_removed() => {}
+                    _ => {
+                        missing = true;
+                        break;
+                    }
+                }
+            }
+            Ok((taken, missing))
+        })?;
+        if missing_project {
+            return Err(EngineError::Invalid {
+                field: "projects",
+                code: "project_not_found".into(),
+            });
+        }
+        if handle_taken {
+            return Err(Rejection::UserHandleTaken.into());
+        }
+        let code = SecretText::new(pairing_code(&self.random()?));
+        let pairing = Pairing {
+            id: PairingId(self.new_id()),
+            purpose: PairingPurpose::Invite,
+            target_user_id: None,
+            invite_payload: Some(payload),
+            created_by: cause.actor.clone(),
+            created_at: now,
+            expires_at: Timestamp(now.0 + PairingPurpose::Invite.ttl_ms()),
+        };
+        let event = Event::PairingCreated {
+            pairing_id: pairing.id,
+            purpose: PairingPurpose::Invite,
+            expires_at: pairing.expires_at,
+            created_by: cause.actor.clone(),
+        };
+        let mut batch = Batch::new(now);
+        self.push_event(&mut batch, &event, None, cause, now);
+        if let Some(a) = action {
+            let reply = (a.respond)(Produced::Pairing(&pairing));
+            batch.action = Some(a.record(self, cause, None, Some(pairing.id.0), reply));
+        }
+        batch.new_pairings.push(NewPairing {
+            pairing: pairing.clone(),
+            code_sha256: digest(code.expose()),
+        });
+        self.commit(&batch)?;
+        Ok(PairingIssued { pairing, code })
+    }
+
+    pub fn update_user(
+        &self,
+        id: UserId,
+        display_name: Option<String>,
+        instance_role: Option<InstanceRole>,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<User> {
+        let display_name = match display_name {
+            Some(raw) => {
+                let trimmed = raw.trim().to_string();
+                if !display_name_valid(&trimmed) {
+                    return Err(EngineError::Invalid {
+                        field: "display_name",
+                        code: "invalid".into(),
+                    });
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
+        let _guard = self.locked()?;
+        let now = self.now();
+        let mut user = self
+            .store
+            .read(|c| rows::user(c, id))?
+            .ok_or(EngineError::Rejected(Rejection::NotFound))?;
+        let next_role = instance_role.unwrap_or(user.instance_role);
+        if user.instance_role == InstanceRole::Owner
+            && next_role != InstanceRole::Owner
+            && user.disabled_at.is_none()
+            && self.store.read(rows::active_owner_count)? <= 1
+        {
+            return Err(Rejection::LastOwner.into());
+        }
+        let next_name = display_name.unwrap_or_else(|| user.display_name.clone());
+        let changed = next_name != user.display_name || next_role != user.instance_role;
+        let mut batch = Batch::new(now);
+        if changed {
+            user.display_name = next_name;
+            user.instance_role = next_role;
+            user.updated_at = now;
+            self.push_event(
+                &mut batch,
+                &Event::UserUpdated {
+                    user_id: id,
+                    display_name: user.display_name.clone(),
+                    instance_role: user.instance_role,
+                },
+                None,
+                cause,
+                now,
+            );
+            batch.updated_users.push(user.clone());
+        }
+        if let Some(a) = action {
+            let reply = (a.respond)(Produced::User(&user));
+            batch.action = Some(a.record(self, cause, None, Some(id.0), reply));
+        }
+        self.commit(&batch)?;
+        Ok(user)
+    }
+
+    pub fn disable_user(
+        &self,
+        id: UserId,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<User> {
+        let _guard = self.locked()?;
+        let now = self.now();
+        let mut user = self
+            .store
+            .read(|c| rows::user(c, id))?
+            .ok_or(EngineError::Rejected(Rejection::NotFound))?;
+        let mut batch = Batch::new(now);
+        if user.disabled_at.is_none() {
+            if user.instance_role == InstanceRole::Owner
+                && self.store.read(rows::active_owner_count)? <= 1
+            {
+                return Err(Rejection::LastOwner.into());
+            }
+            user.disabled_at = Some(now);
+            user.updated_at = now;
+            self.push_event(
+                &mut batch,
+                &Event::UserDisabled { user_id: id },
+                None,
+                cause,
+                now,
+            );
+            batch.disabled_users.push(id);
+        }
+        if let Some(a) = action {
+            let reply = (a.respond)(Produced::User(&user));
+            batch.action = Some(a.record(self, cause, None, Some(id.0), reply));
+        }
+        self.commit(&batch)?;
+        Ok(user)
+    }
+
+    pub fn enable_user(
+        &self,
+        id: UserId,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<User> {
+        let _guard = self.locked()?;
+        let now = self.now();
+        let mut user = self
+            .store
+            .read(|c| rows::user(c, id))?
+            .ok_or(EngineError::Rejected(Rejection::NotFound))?;
+        let mut batch = Batch::new(now);
+        if user.disabled_at.is_some() {
+            user.disabled_at = None;
+            user.updated_at = now;
+            self.push_event(
+                &mut batch,
+                &Event::UserEnabled { user_id: id },
+                None,
+                cause,
+                now,
+            );
+            batch.enabled_users.push(id);
+        }
+        if let Some(a) = action {
+            let reply = (a.respond)(Produced::User(&user));
+            batch.action = Some(a.record(self, cause, None, Some(id.0), reply));
+        }
+        self.commit(&batch)?;
+        Ok(user)
+    }
+
+    pub fn set_project_member(
+        &self,
+        project_id: ProjectId,
+        user_id: UserId,
+        role: ProjectRole,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<(ProjectMember, User)> {
+        let _guard = self.locked()?;
+        let now = self.now();
+        let (project, user) = self.store.read(|c| {
+            Ok((
+                saka_store::read::load_project(c, project_id)?,
+                rows::user(c, user_id)?,
+            ))
+        })?;
+        let Some(project) = project else {
+            return Err(EngineError::Rejected(Rejection::NotFound));
+        };
+        if project.is_removed() {
+            return Err(EngineError::Rejected(Rejection::ProjectRemoved));
+        }
+        let user = user.ok_or(EngineError::Rejected(Rejection::NotFound))?;
+        let member = ProjectMember {
+            project_id,
+            user_id,
+            role,
+            added_by: self.owner_key_for(&cause.actor)?,
+            created_at: now,
+            updated_at: now,
+        };
+        let mut batch = Batch::new(now);
+        self.push_event(
+            &mut batch,
+            &Event::ProjectMemberSet {
+                project_id,
+                user_id,
+                role,
+            },
+            None,
+            cause,
+            now,
+        );
+        batch.project_members.push(member.clone());
+        if let Some(a) = action {
+            let reply = (a.respond)(Produced::ProjectMember(&member, &user));
+            batch.action = Some(a.record(self, cause, Some(project_id), Some(user_id.0), reply));
+        }
+        self.commit(&batch)?;
+        Ok((member, user))
+    }
+
+    pub fn remove_project_member(
+        &self,
+        project_id: ProjectId,
+        user_id: UserId,
+        cause: &Cause,
+        action: Option<&Action<'_>>,
+    ) -> Result<()> {
+        let _guard = self.locked()?;
+        let now = self.now();
+        if self
+            .store
+            .read(|c| saka_store::read::load_project(c, project_id))?
+            .is_none()
+        {
+            return Err(EngineError::Rejected(Rejection::NotFound));
+        }
+        let mut batch = Batch::new(now);
+        self.push_event(
+            &mut batch,
+            &Event::ProjectMemberRemoved {
+                project_id,
+                user_id,
+            },
+            None,
+            cause,
+            now,
+        );
+        batch.removed_project_members.push((project_id, user_id));
+        if let Some(a) = action {
+            let reply = (a.respond)(Produced::Nothing);
+            batch.action = Some(a.record(self, cause, Some(project_id), Some(user_id.0), reply));
+        }
+        self.commit(&batch)?;
+        Ok(())
     }
 
     pub fn project_role(
@@ -433,7 +772,11 @@ impl Engine {
             .collect()
     }
 
-    pub fn check_pairing_code(&self, code: &str, purposes: &[PairingPurpose]) -> Result<()> {
+    pub fn check_pairing_code(
+        &self,
+        code: &str,
+        purposes: &[PairingPurpose],
+    ) -> Result<ClaimedPairing> {
         let _guard = self.locked()?;
         let now = self.now();
         let hash = digest(&normalize_code(code).unwrap_or_else(|| code.to_string()));
@@ -444,7 +787,19 @@ impl Engine {
         if let Some(uid) = claimed.target_user_id {
             self.require_active_user(uid)?;
         }
-        Ok(())
+        if claimed.purpose == PairingPurpose::Invite {
+            let Some(payload) = &claimed.invite_payload else {
+                return Err(EngineError::Rejected(Rejection::PairingCodeInvalid));
+            };
+            if self
+                .store
+                .read(|c| rows::user_by_handle(c, &payload.handle))?
+                .is_some()
+            {
+                return Err(Rejection::UserHandleTaken.into());
+            }
+        }
+        Ok(claimed)
     }
 
     fn open_session(
@@ -499,20 +854,119 @@ impl Engine {
                 code: "invalid".into(),
             });
         }
+        let _guard = self.locked()?;
+        let now = self.now();
         let claimed = match code {
             Some(code) => {
-                Some(self.claim_pairing(code, &[PairingPurpose::Setup, PairingPurpose::Passkey])?)
+                let hash = digest(&normalize_code(code).unwrap_or_else(|| code.to_string()));
+                let purposes = [
+                    PairingPurpose::Setup,
+                    PairingPurpose::Passkey,
+                    PairingPurpose::Invite,
+                ];
+                let peeked = self
+                    .store
+                    .transact(|tx| rows::peek_pairing(tx, &hash, &purposes, now))?
+                    .ok_or(EngineError::Rejected(Rejection::PairingCodeInvalid))?;
+                if peeked.purpose == PairingPurpose::Invite {
+                    let Some(payload) = &peeked.invite_payload else {
+                        return Err(EngineError::Rejected(Rejection::PairingCodeInvalid));
+                    };
+                    if self
+                        .store
+                        .read(|c| rows::user_by_handle(c, &payload.handle))?
+                        .is_some()
+                    {
+                        return Err(Rejection::UserHandleTaken.into());
+                    }
+                }
+                let claimed = self
+                    .store
+                    .transact(|tx| rows::claim_pairing(tx, &hash, &purposes, now))?
+                    .ok_or(EngineError::Rejected(Rejection::PairingCodeInvalid))?;
+                Some(claimed)
             }
             None => None,
         };
         let pairing_id = claimed.as_ref().map(|c| c.id);
-        let _guard = self.locked()?;
-        let user_id = match claimed.and_then(|c| c.target_user_id).or(target_user_id) {
-            Some(uid) => uid,
-            None => self.first_owner_id()?,
+        let mut batch = Batch::new(now);
+        let user_id = match &claimed {
+            Some(c) if c.purpose == PairingPurpose::Invite => {
+                let payload = c
+                    .invite_payload
+                    .clone()
+                    .ok_or(EngineError::Rejected(Rejection::PairingCodeInvalid))?;
+                let uid = target_user_id.unwrap_or_else(|| UserId(self.new_id()));
+                let user = User {
+                    id: uid,
+                    handle: payload.handle.clone(),
+                    display_name: payload.display_name.clone(),
+                    instance_role: payload.instance_role,
+                    disabled_at: None,
+                    created_at: now,
+                    updated_at: now,
+                };
+                let invite_cause = Cause {
+                    actor: c.created_by.clone(),
+                    causation_id: pairing_id.map(|p| p.0),
+                    correlation_id,
+                };
+                self.push_event(
+                    &mut batch,
+                    &Event::UserCreated {
+                        user_id: uid,
+                        handle: user.handle.clone(),
+                        display_name: user.display_name.clone(),
+                        instance_role: user.instance_role,
+                    },
+                    None,
+                    &invite_cause,
+                    now,
+                );
+                batch.new_users.push(user);
+                let added_by = self.owner_key_for(&c.created_by)?;
+                for entry in payload.projects {
+                    let live = self.store.read(|conn| {
+                        Ok(saka_store::read::load_project(conn, entry.project_id)?
+                            .is_some_and(|p| !p.is_removed()))
+                    })?;
+                    if live {
+                        self.push_event(
+                            &mut batch,
+                            &Event::ProjectMemberSet {
+                                project_id: entry.project_id,
+                                user_id: uid,
+                                role: entry.role,
+                            },
+                            None,
+                            &invite_cause,
+                            now,
+                        );
+                        batch.project_members.push(ProjectMember {
+                            project_id: entry.project_id,
+                            user_id: uid,
+                            role: entry.role,
+                            added_by: added_by.clone(),
+                            created_at: now,
+                            updated_at: now,
+                        });
+                    }
+                }
+                uid
+            }
+            _ => {
+                let uid = match claimed
+                    .as_ref()
+                    .and_then(|c| c.target_user_id)
+                    .or(target_user_id)
+                {
+                    Some(uid) => uid,
+                    None => self.first_owner_id()?,
+                };
+                self.require_active_user(uid)?;
+                uid
+            }
         };
-        self.require_active_user(user_id)?;
-        let now = self.now();
         let credential = Credential {
             id: CredentialId(self.new_id()),
             user_id,
@@ -526,7 +980,6 @@ impl Engine {
             causation_id: pairing_id.map(|p| p.0),
             correlation_id,
         };
-        let mut batch = Batch::new(now);
         let event = Event::CredentialRegistered {
             credential_id: credential.id,
             name: credential.name.clone(),

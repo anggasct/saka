@@ -5030,10 +5030,205 @@ pub struct AuthDevices {
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PasskeyRegisterStartBody {
-    /// A `setup` or `passkey` pairing code. Not needed with a signed-in session.
+    /// A `setup`, `passkey`, or `invite` code. Not needed with a signed-in session.
     pub code: Option<String>,
     /// A name for the passkey, 1 to 100 characters.
     pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceRole {
+    Owner,
+    Member,
+}
+
+impl From<saka_core::vocab::InstanceRole> for InstanceRole {
+    fn from(r: saka_core::vocab::InstanceRole) -> InstanceRole {
+        match r {
+            saka_core::vocab::InstanceRole::Owner => InstanceRole::Owner,
+            saka_core::vocab::InstanceRole::Member => InstanceRole::Member,
+        }
+    }
+}
+
+impl From<InstanceRole> for saka_core::vocab::InstanceRole {
+    fn from(r: InstanceRole) -> saka_core::vocab::InstanceRole {
+        match r {
+            InstanceRole::Owner => saka_core::vocab::InstanceRole::Owner,
+            InstanceRole::Member => saka_core::vocab::InstanceRole::Member,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectRole {
+    Architect,
+    Developer,
+    Viewer,
+}
+
+impl From<saka_core::vocab::ProjectRole> for ProjectRole {
+    fn from(r: saka_core::vocab::ProjectRole) -> ProjectRole {
+        match r {
+            saka_core::vocab::ProjectRole::Architect => ProjectRole::Architect,
+            saka_core::vocab::ProjectRole::Developer => ProjectRole::Developer,
+            saka_core::vocab::ProjectRole::Viewer => ProjectRole::Viewer,
+        }
+    }
+}
+
+impl From<ProjectRole> for saka_core::vocab::ProjectRole {
+    fn from(r: ProjectRole) -> saka_core::vocab::ProjectRole {
+        match r {
+            ProjectRole::Architect => saka_core::vocab::ProjectRole::Architect,
+            ProjectRole::Developer => saka_core::vocab::ProjectRole::Developer,
+            ProjectRole::Viewer => saka_core::vocab::ProjectRole::Viewer,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct User {
+    pub id: Uuid,
+    pub handle: String,
+    pub display_name: String,
+    pub instance_role: InstanceRole,
+    pub disabled_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<&saka_core::identity::User> for User {
+    fn from(u: &saka_core::identity::User) -> User {
+        User {
+            id: u.id.0,
+            handle: u.handle.clone(),
+            display_name: u.display_name.clone(),
+            instance_role: u.instance_role.into(),
+            disabled_at: opt_time(u.disabled_at),
+            created_at: time(u.created_at),
+            updated_at: time(u.updated_at),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UserList {
+    pub items: Vec<User>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectMembershipRef {
+    pub project_id: Uuid,
+    pub role: ProjectRole,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AuthMe {
+    pub user: User,
+    pub projects: Vec<ProjectMembershipRef>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateInviteBody {
+    /// Lowercase handle, 2 to 40 characters (`[a-z0-9][a-z0-9_-]*`).
+    pub handle: String,
+    /// Display name, 1 to 80 characters.
+    pub display_name: String,
+    pub instance_role: InstanceRole,
+    #[serde(default)]
+    pub projects: Vec<ProjectMembershipRef>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct InviteCreated {
+    pub id: Uuid,
+    pub handle: String,
+    pub display_name: String,
+    pub instance_role: InstanceRole,
+    pub projects: Vec<ProjectMembershipRef>,
+    pub expires_at: String,
+    /// Ten characters of Crockford base32, shown only on the first response.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+impl InviteCreated {
+    pub fn from_core(p: &saka_core::identity::Pairing) -> Option<InviteCreated> {
+        let payload = p.invite_payload.as_ref()?;
+        Some(InviteCreated {
+            id: p.id.0,
+            handle: payload.handle.clone(),
+            display_name: payload.display_name.clone(),
+            instance_role: payload.instance_role.into(),
+            projects: payload
+                .projects
+                .iter()
+                .map(|m| ProjectMembershipRef {
+                    project_id: m.project_id.0,
+                    role: m.role.into(),
+                })
+                .collect(),
+            expires_at: time(p.expires_at),
+            code: None,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateUserBody {
+    pub display_name: Option<String>,
+    pub instance_role: Option<InstanceRole>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProjectMember {
+    pub project_id: Uuid,
+    pub user_id: Uuid,
+    pub handle: String,
+    pub display_name: String,
+    pub instance_role: InstanceRole,
+    pub disabled_at: Option<String>,
+    pub role: ProjectRole,
+    pub added_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl ProjectMember {
+    pub fn from_pair(
+        m: &saka_core::identity::ProjectMember,
+        u: &saka_core::identity::User,
+    ) -> ProjectMember {
+        ProjectMember {
+            project_id: m.project_id.0,
+            user_id: m.user_id.0,
+            handle: u.handle.clone(),
+            display_name: u.display_name.clone(),
+            instance_role: u.instance_role.into(),
+            disabled_at: opt_time(u.disabled_at),
+            role: m.role.into(),
+            added_by: m.added_by.clone(),
+            created_at: time(m.created_at),
+            updated_at: time(m.updated_at),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProjectMemberList {
+    pub items: Vec<ProjectMember>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetProjectMemberBody {
+    pub role: ProjectRole,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]

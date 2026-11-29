@@ -152,6 +152,9 @@ enum Command {
     )]
     #[command(subcommand)]
     Auth(AuthCmd),
+    #[command(about = "Users, invite codes, and project memberships")]
+    #[command(subcommand)]
+    User(UserCmd),
 }
 
 #[derive(Subcommand)]
@@ -216,6 +219,102 @@ enum AuthCmd {
         id: String,
         #[arg(help = "The id is a passkey, not a device", long)]
         passkey: bool,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliInstanceRole {
+    Owner,
+    Member,
+}
+
+impl CliInstanceRole {
+    fn as_str(self) -> &'static str {
+        match self {
+            CliInstanceRole::Owner => "owner",
+            CliInstanceRole::Member => "member",
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliProjectRole {
+    Architect,
+    Developer,
+    Viewer,
+}
+
+impl CliProjectRole {
+    fn as_str(self) -> &'static str {
+        match self {
+            CliProjectRole::Architect => "architect",
+            CliProjectRole::Developer => "developer",
+            CliProjectRole::Viewer => "viewer",
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum UserCmd {
+    #[command(about = "Lists users")]
+    List,
+    #[command(
+        about = "Creates a one-time invite code for a new user",
+        after_help = "Exit codes: 0 created, 1 failed, 2 invalid --project flag, 4 handle already taken."
+    )]
+    Invite {
+        #[arg(help = "Unique handle for the new user")]
+        handle: String,
+        #[arg(help = "Display name (default: handle)", long)]
+        name: Option<String>,
+        #[arg(help = "Instance role: member or owner", long, value_enum, default_value_t = CliInstanceRole::Member)]
+        role: CliInstanceRole,
+        #[arg(
+            help = "Initial project membership as <project>:<architect|developer|viewer> (repeatable)",
+            long = "project"
+        )]
+        projects: Vec<String>,
+    },
+    #[command(
+        about = "Disables a user and revokes their active sessions, devices, and live pairing codes",
+        after_help = "Exit codes: 0 disabled, 1 failed, 4 last active owner cannot be disabled."
+    )]
+    Disable {
+        #[arg(help = "User id or handle")]
+        user: String,
+    },
+    #[command(about = "Re-enables a disabled user")]
+    Enable {
+        #[arg(help = "User id or handle")]
+        user: String,
+    },
+    #[command(about = "Project memberships for users")]
+    #[command(subcommand)]
+    Member(MemberCmd),
+}
+
+#[derive(Subcommand)]
+enum MemberCmd {
+    #[command(about = "Lists members of a project")]
+    List {
+        #[arg(help = "Project id or name")]
+        project: String,
+    },
+    #[command(about = "Adds a user to a project or updates their project role")]
+    Add {
+        #[arg(help = "Project id or name")]
+        project: String,
+        #[arg(help = "User id or handle")]
+        user: String,
+        #[arg(help = "Role in the project", long, value_enum)]
+        role: CliProjectRole,
+    },
+    #[command(about = "Removes a user from a project")]
+    Rm {
+        #[arg(help = "Project id or name")]
+        project: String,
+        #[arg(help = "User id or handle")]
+        user: String,
     },
 }
 
@@ -1185,6 +1284,38 @@ fn run(cli: Cli) -> Result<ExitCode, ExitCode> {
                     }
                     AuthCmd::Devices => client.auth_devices().await,
                     AuthCmd::Revoke { id, passkey } => client.auth_revoke(&id, passkey).await,
+                }
+            })
+        }
+        Command::User(cmd) => {
+            let client = connect(server(cli.server)?, cli.json, cli.token_file.as_deref())?;
+            current_thread()?.block_on(async {
+                match cmd {
+                    UserCmd::List => client.user_list().await,
+                    UserCmd::Invite {
+                        handle,
+                        name,
+                        role,
+                        projects,
+                    } => {
+                        let display_name = name.as_deref().unwrap_or(&handle);
+                        client
+                            .user_invite(&handle, display_name, role.as_str(), &projects)
+                            .await
+                    }
+                    UserCmd::Disable { user } => client.user_disable(&user).await,
+                    UserCmd::Enable { user } => client.user_enable(&user).await,
+                    UserCmd::Member(MemberCmd::List { project }) => {
+                        client.user_member_list(&project).await
+                    }
+                    UserCmd::Member(MemberCmd::Add {
+                        project,
+                        user,
+                        role,
+                    }) => client.user_member_add(&project, &user, role.as_str()).await,
+                    UserCmd::Member(MemberCmd::Rm { project, user }) => {
+                        client.user_member_rm(&project, &user).await
+                    }
                 }
             })
         }

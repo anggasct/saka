@@ -944,6 +944,12 @@ pub(super) fn apply(t: &mut Task, event: &Event, now: Timestamp) {
         | E::CredentialRevoked { .. }
         | E::LoginSessionOpened { .. }
         | E::LoginSessionClosed { .. }
+        | E::UserCreated { .. }
+        | E::UserUpdated { .. }
+        | E::UserDisabled { .. }
+        | E::UserEnabled { .. }
+        | E::ProjectMemberSet { .. }
+        | E::ProjectMemberRemoved { .. }
         | E::ProjectAuthorshipSet { .. }
         | E::ProjectUserTokenSet { .. }
         | E::ProjectUserTokenRemoved { .. }

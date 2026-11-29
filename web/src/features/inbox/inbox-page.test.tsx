@@ -654,4 +654,99 @@ describe("inbox badge", () => {
       within(failed).getAllByRole("button", { name: "Dismiss" }),
     ).toHaveLength(1);
   });
+
+  it("filters by Assigned to me and lets an owner assign an item", async () => {
+    const OWNER_ID = "00000000-0000-7000-8000-000000000001";
+    const ALICE_ID = "0193f0c4-1b2a-7c3d-9e8f-0011223344aa";
+    const AT = "2026-11-06T10:00:00.000Z";
+    const owner = {
+      id: OWNER_ID,
+      handle: "owner",
+      display_name: "Instance Owner",
+      instance_role: "owner" as const,
+      disabled_at: null,
+      created_at: AT,
+      updated_at: AT,
+    };
+    const alice = {
+      id: ALICE_ID,
+      handle: "alice",
+      display_name: "Alice Dev",
+      instance_role: "member" as const,
+      disabled_at: null,
+      created_at: AT,
+      updated_at: AT,
+    };
+    let items: InboxItem[] = [
+      { ...retryItem, assignee_user_id: OWNER_ID },
+      { ...mergeItem, assignee_user_id: null },
+    ];
+    const { requests } = fakeApi(
+      routes(() => items, {
+        [INBOX]: (req) => {
+          const mine = req.search.get("assignee") === "me";
+          const filtered = mine
+            ? items.filter((i) => i.assignee_user_id === OWNER_ID)
+            : items;
+          return { body: page(filtered) };
+        },
+        "/api/v1/auth/me": { body: { user: owner, projects: [] } },
+        "/api/v1/users": { body: { items: [owner, alice] } },
+        [`/api/v1/projects/${PROJECT_ID}/members`]: {
+          body: {
+            items: [
+              {
+                project_id: PROJECT_ID,
+                user_id: ALICE_ID,
+                handle: "alice",
+                display_name: "Alice Dev",
+                role: "developer",
+                disabled_at: null,
+                created_at: AT,
+                updated_at: AT,
+              },
+            ],
+          },
+        },
+        [`/api/v1/inbox/${mergeItem.id}/actions/assign`]: (req) => {
+          const body = req.body as { assignee_user_id: string | null };
+          items = items.map((i) =>
+            i.id === mergeItem.id
+              ? { ...i, assignee_user_id: body.assignee_user_id }
+              : i,
+          );
+          return { body: items[1] };
+        },
+      }),
+    );
+
+    renderApp("/");
+    expect(await screen.findAllByRole("article")).toHaveLength(2);
+    expect(await screen.findByText("Assigned to Instance Owner")).toBeVisible();
+
+    const mergeCard = (await screen.findAllByRole("article"))[1];
+    if (mergeCard === undefined) {
+      throw new Error("missing second card");
+    }
+    const select = await within(mergeCard).findByRole("combobox");
+    await userEvent.selectOptions(select, ALICE_ID);
+    await waitFor(() => {
+      expect(
+        requests.some(
+          (r) =>
+            r.method === "POST" &&
+            r.path === `/api/v1/inbox/${mergeItem.id}/actions/assign` &&
+            (r.body as { assignee_user_id?: string | null })
+              .assignee_user_id === ALICE_ID,
+        ),
+      ).toBe(true);
+    });
+    expect(await screen.findByText("Assigned to Alice Dev")).toBeVisible();
+
+    await userEvent.click(screen.getByLabelText("Assigned to me"));
+    await waitFor(() => {
+      expect(screen.getAllByRole("article")).toHaveLength(1);
+    });
+    expect(screen.getByText("Assigned to Instance Owner")).toBeVisible();
+  });
 });

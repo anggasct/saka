@@ -29,11 +29,12 @@ use crate::vocab::{
     ChangeCredentialKind, ChangeRole, DeployActionKind, DeployCause, DeployGateState, DeployPhase,
     DeviceKind, DraftFailureCode, DraftLocale, DraftMode, Effect, ExternalCause, GateOutcome,
     GateSource, HookActionKind, HookEvent, HookMode, HookRunState, InboxSubject, IncidentCause,
-    IncidentResolution, IncidentSeverity, IncidentState, InterruptBy, IssueCause, IssueClosedBy,
-    IssueIntakeState, IssueLane, LintOutcome, LintScope, MatchKind, MergeMethod, OnFailure,
-    PairingPurpose, PermissionState, RegressionOutcome, RelinkCause, ReloadTrigger, ResumeCause,
-    ResumeReason, ReviewBasis, ReviewEvent, ReviewOutcome, SessionState, SignalStatus, SpecOrigin,
-    Stage, StagePhase, SupersedeReason, TargetKind, TokenInvalidCause, Trigger, WorkKind,
+    IncidentResolution, IncidentSeverity, IncidentState, InstanceRole, InterruptBy, IssueCause,
+    IssueClosedBy, IssueIntakeState, IssueLane, LintOutcome, LintScope, MatchKind, MergeMethod,
+    OnFailure, PairingPurpose, PermissionState, ProjectRole, RegressionOutcome, RelinkCause,
+    ReloadTrigger, ResumeCause, ResumeReason, ReviewBasis, ReviewEvent, ReviewOutcome,
+    SessionState, SignalStatus, SpecOrigin, Stage, StagePhase, SupersedeReason, TargetKind,
+    TokenInvalidCause, Trigger, WorkKind,
 };
 use crate::workflow::Workflow;
 
@@ -1218,6 +1219,34 @@ pub enum Event {
         session_id: LoginSessionId,
         credential_id: CredentialId,
     },
+    #[serde(rename = "identity.user.created")]
+    UserCreated {
+        user_id: UserId,
+        handle: String,
+        display_name: String,
+        instance_role: InstanceRole,
+    },
+    #[serde(rename = "identity.user.updated")]
+    UserUpdated {
+        user_id: UserId,
+        display_name: String,
+        instance_role: InstanceRole,
+    },
+    #[serde(rename = "identity.user.disabled")]
+    UserDisabled { user_id: UserId },
+    #[serde(rename = "identity.user.enabled")]
+    UserEnabled { user_id: UserId },
+    #[serde(rename = "identity.project_member.set")]
+    ProjectMemberSet {
+        project_id: ProjectId,
+        user_id: UserId,
+        role: ProjectRole,
+    },
+    #[serde(rename = "identity.project_member.removed")]
+    ProjectMemberRemoved {
+        project_id: ProjectId,
+        user_id: UserId,
+    },
     #[serde(rename = "delivery.hook_run.finished")]
     HookRunFinished {
         hook_run_id: HookRunId,
@@ -1299,6 +1328,7 @@ pub enum Stream {
     Pairing(PairingId),
     Device(DeviceId),
     Credential(CredentialId),
+    User(UserId),
     IssueIntake(IssueIntakeId),
     Deployment(DeploymentId),
     Incident(IncidentId),
@@ -1323,6 +1353,7 @@ impl Stream {
             Stream::Pairing(_) => "pairing",
             Stream::Device(_) => "device",
             Stream::Credential(_) => "credential",
+            Stream::User(_) => "user",
             Stream::IssueIntake(_) => "issue_intake",
             Stream::Deployment(_) => "deployment",
             Stream::Incident(_) => "incident",
@@ -1347,6 +1378,7 @@ impl Stream {
             Stream::Pairing(id) => id.0,
             Stream::Device(id) => id.0,
             Stream::Credential(id) => id.0,
+            Stream::User(id) => id.0,
             Stream::IssueIntake(id) => id.0,
             Stream::Deployment(id) => id.0,
             Stream::Incident(id) => id.0,
@@ -1555,6 +1587,12 @@ impl Event {
             | E::CredentialRevoked { credential_id }
             | E::LoginSessionOpened { credential_id, .. }
             | E::LoginSessionClosed { credential_id, .. } => Stream::Credential(*credential_id),
+            E::UserCreated { user_id, .. }
+            | E::UserUpdated { user_id, .. }
+            | E::UserDisabled { user_id }
+            | E::UserEnabled { user_id }
+            | E::ProjectMemberSet { user_id, .. }
+            | E::ProjectMemberRemoved { user_id, .. } => Stream::User(*user_id),
         }
     }
 

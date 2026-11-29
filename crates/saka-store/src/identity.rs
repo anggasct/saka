@@ -144,6 +144,28 @@ pub fn users(conn: &Connection) -> Result<Vec<User>> {
     Ok(out)
 }
 
+pub fn teammates(conn: &Connection, user_id: UserId) -> Result<Vec<User>> {
+    let mut stmt = conn.prepare(concat!(
+        "SELECT ",
+        user_columns!(),
+        " FROM user
+         WHERE id = ?1
+            OR id IN (
+              SELECT pm2.user_id
+              FROM project_member pm1
+              JOIN project_member pm2 ON pm1.project_id = pm2.project_id
+              WHERE pm1.user_id = ?1
+            )
+         ORDER BY created_at ASC, id ASC"
+    ))?;
+    let mut rows = stmt.query([user_id.to_string()])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(user_row(row)?);
+    }
+    Ok(out)
+}
+
 pub fn active_owner_count(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT COUNT(*) FROM user WHERE instance_role = 'owner' AND disabled_at IS NULL",
