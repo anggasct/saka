@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::GitLab;
 use super::text;
 use crate::github::app::parse_time;
+use crate::tracker_cursor::{encode_page, encode_since, parse_cursor, parse_issue_number};
 
 const MAX_STATE_EVENTS: usize = 2000;
 const MAX_LABEL_EVENTS: usize = 2000;
@@ -24,38 +25,6 @@ pub const TRACKER_CAPABILITIES: TrackerCapabilities = TrackerCapabilities {
     webhooks: true,
     confidential_items: true,
 };
-
-enum Cursor {
-    Page(u32),
-    Since(Timestamp),
-}
-
-fn parse_cursor(raw: &str) -> PortResult<Cursor> {
-    if let Some(page) = raw.strip_prefix("page:") {
-        return page
-            .parse::<u32>()
-            .ok()
-            .filter(|p| *p >= 1)
-            .map(Cursor::Page)
-            .ok_or_else(|| PortError::tracker_cursor_invalid(raw));
-    }
-    if let Some(ms) = raw.strip_prefix("since:") {
-        return ms
-            .parse::<i64>()
-            .ok()
-            .map(|ms| Cursor::Since(Timestamp(ms)))
-            .ok_or_else(|| PortError::tracker_cursor_invalid(raw));
-    }
-    Err(PortError::tracker_cursor_invalid(raw))
-}
-
-fn parse_issue_number(external_id: &str) -> PortResult<u64> {
-    external_id
-        .parse::<u64>()
-        .ok()
-        .filter(|n| *n >= 1)
-        .ok_or_else(|| PortError::tracker_item_invalid(external_id))
-}
 
 fn incomplete() -> PortError {
     PortError::retryable("scm_unavailable", json!({ "detail": "issue_incomplete" }))
@@ -140,10 +109,8 @@ impl WorkTracker for GitLab {
         if !query.state_names.is_empty() {
             return Err(PortError::tracker_unsupported("state_trigger"));
         }
-        let cursor = query.cursor.as_deref().map(parse_cursor).transpose()?;
-        let (since, page) = match cursor {
-            Some(Cursor::Page(p)) => (query.updated_since, p),
-            Some(Cursor::Since(ts)) => (ts, 1),
+        let (since, page) = match query.cursor.as_deref().map(parse_cursor).transpose()? {
+            Some(cursor) => (cursor.since, cursor.page.unwrap_or(1)),
             None => (query.updated_since, 1),
         };
         let mut url = self.client.project_url(container_id, &["issues"])?;
@@ -167,9 +134,9 @@ impl WorkTracker for GitLab {
             .collect::<PortResult<Vec<_>>>()?;
         let last_updated = items.last().map(|i| i.updated_at);
         let (next_cursor, resume_from) = if over_cap {
-            (last_updated.map(|t| format!("since:{}", t.0)), last_updated)
+            (last_updated.map(encode_since), last_updated)
         } else if let Some(next) = next_page {
-            (Some(format!("page:{next}")), last_updated)
+            (Some(encode_page(since, next)), last_updated)
         } else {
             (None, None)
         };

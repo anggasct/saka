@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::GitHub;
 use super::app::{parse_time, split_repo};
 use super::intake::{incomplete, text};
+use crate::tracker_cursor::{encode_page, encode_since, parse_cursor, parse_issue_number};
 
 const MAX_RAW_ISSUES: usize = MAX_TRACKER_ITEMS * 5;
 
@@ -23,38 +24,6 @@ pub const TRACKER_CAPABILITIES: TrackerCapabilities = TrackerCapabilities {
     webhooks: true,
     confidential_items: false,
 };
-
-enum Cursor {
-    Page(u32),
-    Since(Timestamp),
-}
-
-fn parse_cursor(raw: &str) -> PortResult<Cursor> {
-    if let Some(page) = raw.strip_prefix("page:") {
-        return page
-            .parse::<u32>()
-            .ok()
-            .filter(|p| *p >= 1)
-            .map(Cursor::Page)
-            .ok_or_else(|| PortError::tracker_cursor_invalid(raw));
-    }
-    if let Some(ms) = raw.strip_prefix("since:") {
-        return ms
-            .parse::<i64>()
-            .ok()
-            .map(|ms| Cursor::Since(Timestamp(ms)))
-            .ok_or_else(|| PortError::tracker_cursor_invalid(raw));
-    }
-    Err(PortError::tracker_cursor_invalid(raw))
-}
-
-fn parse_issue_number(external_id: &str) -> PortResult<u64> {
-    external_id
-        .parse::<u64>()
-        .ok()
-        .filter(|n| *n >= 1)
-        .ok_or_else(|| PortError::tracker_item_invalid(external_id))
-}
 
 fn summary(item: &Value) -> PortResult<TrackerItemSummary> {
     let Some(number) = item["number"].as_u64().filter(|n| *n >= 1) else {
@@ -110,12 +79,11 @@ fn event(item: &Value) -> Option<TrackerSignal> {
     })
 }
 
-fn next_page_cursor(url: &reqwest::Url) -> Option<String> {
+fn next_page_number(url: &reqwest::Url) -> Option<u32> {
     url.query_pairs()
         .find(|(k, _)| k == "page")
         .and_then(|(_, v)| v.parse::<u32>().ok())
         .filter(|p| *p >= 1)
-        .map(|p| format!("page:{p}"))
 }
 
 #[async_trait]
@@ -133,10 +101,8 @@ impl WorkTracker for GitHub {
         if !query.state_names.is_empty() {
             return Err(PortError::tracker_unsupported("state_trigger"));
         }
-        let cursor = query.cursor.as_deref().map(parse_cursor).transpose()?;
-        let (since, page) = match cursor {
-            Some(Cursor::Page(p)) => (query.updated_since, Some(p)),
-            Some(Cursor::Since(ts)) => (ts, None),
+        let (since, page) = match query.cursor.as_deref().map(parse_cursor).transpose()? {
+            Some(cursor) => (cursor.since, cursor.page),
             None => (query.updated_since, None),
         };
         let (owner, name) = split_repo(container_id)?;
@@ -180,12 +146,13 @@ impl WorkTracker for GitHub {
                 current = next_url.take();
             }
         }
-        let capped = raw_seen >= MAX_RAW_ISSUES;
+        let capped = raw_seen >= MAX_RAW_ISSUES && next_url.is_some();
         let (next_cursor, resume_from) = if stopped_early || capped {
-            (examined.map(|t| format!("since:{}", t.0)), examined)
+            (examined.map(encode_since), examined)
         } else if let Some(next) = next_url {
-            let cursor =
-                next_page_cursor(&next).or_else(|| examined.map(|t| format!("since:{}", t.0)));
+            let cursor = next_page_number(&next)
+                .map(|p| encode_page(since, p))
+                .or_else(|| examined.map(encode_since));
             (cursor, examined)
         } else {
             (None, None)

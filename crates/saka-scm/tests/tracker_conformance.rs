@@ -9,11 +9,11 @@ mod support;
 use async_trait::async_trait;
 use hmac::{Hmac, KeyInit, Mac};
 use saka_core::time::Timestamp;
-use saka_ports::{TrackerCapabilities, WorkTracker};
+use saka_ports::{MAX_TRACKER_ITEMS, TrackerCapabilities, TrackerListQuery, WorkTracker};
 use saka_scm::{GITHUB_TRACKER_CAPABILITIES, GITLAB_TRACKER_CAPABILITIES};
 use saka_testkit::tracker_conformance::{
-    ListedItem, NOW_MS, RETRY_AFTER_SECS, SINCE, TrackerAccess, TrackerActivity, TrackerHarness,
-    TrackerHook, item_ref,
+    ListedItem, NOW_MS, RETRY_AFTER_SECS, SINCE, T1, T2, T3, TrackerAccess, TrackerActivity,
+    TrackerHarness, TrackerHook, item_ref,
 };
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -611,9 +611,15 @@ saka_testkit::tracker_conformance_suite!(
     github_tracker_conformance,
     GitHubHarness,
     a_change_request_number_is_not_an_issue,
+    a_since_cursor_followed_by_next_page_preserves_effective_since_github,
+    hitting_raw_item_cap_on_the_final_page_returns_no_next_cursor,
 );
 
-saka_testkit::tracker_conformance_suite!(gitlab_tracker_conformance, GitLabHarness);
+saka_testkit::tracker_conformance_suite!(
+    gitlab_tracker_conformance,
+    GitLabHarness,
+    a_since_cursor_followed_by_next_page_preserves_effective_since_gitlab,
+);
 
 async fn a_change_request_number_is_not_an_issue(h: &GitHubHarness) {
     Mock::given(method("GET"))
@@ -629,4 +635,170 @@ async fn a_change_request_number_is_not_an_issue(h: &GitHubHarness) {
         (err.code.as_str(), err.retryable),
         ("issue_is_change_request", false)
     );
+}
+
+async fn a_since_cursor_followed_by_next_page_preserves_effective_since_github(h: &GitHubHarness) {
+    let mid = Timestamp(T1);
+    let p1 = [GitHubHarness::item(&ListedItem::numbered(10, T2))];
+    let p2 = [GitHubHarness::item(&ListedItem::numbered(11, T3))];
+    let next_link = format!(
+        "<{}/repos/acme/app/issues?state=all&since={}&page=2>; rel=\"next\"",
+        h.w.server.uri(),
+        mid.to_rfc3339()
+    );
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/app/issues"))
+        .and(query_param("since", mid.to_rfc3339()))
+        .and(query_param_is_missing("page"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("link", next_link.as_str())
+                .set_body_json(p1),
+        )
+        .expect(1)
+        .mount(&h.w.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/app/issues"))
+        .and(query_param("since", mid.to_rfc3339()))
+        .and(query_param("page", "2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(p2))
+        .expect(1)
+        .mount(&h.w.server)
+        .await;
+
+    let first = h
+        .tracker()
+        .list_items(
+            h.integration_id(),
+            h.container_id(),
+            &TrackerListQuery {
+                updated_since: Timestamp(SINCE),
+                labels: Vec::new(),
+                state_names: Vec::new(),
+                cursor: Some(format!("since:{T1}")),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first.next_cursor.as_deref(),
+        Some(format!("since:{T1}:page:2").as_str())
+    );
+
+    let second = h
+        .tracker()
+        .list_items(
+            h.integration_id(),
+            h.container_id(),
+            &TrackerListQuery {
+                updated_since: Timestamp(SINCE),
+                labels: Vec::new(),
+                state_names: Vec::new(),
+                cursor: first.next_cursor,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(second.items[0].external_id, "11");
+    assert_eq!(second.next_cursor, None);
+}
+
+async fn a_since_cursor_followed_by_next_page_preserves_effective_since_gitlab(h: &GitLabHarness) {
+    let mid = Timestamp(T1);
+    let p1 = [GitLabHarness::item(&ListedItem::numbered(10, T2))];
+    let p2 = [GitLabHarness::item(&ListedItem::numbered(11, T3))];
+    Mock::given(method("GET"))
+        .and(path("/projects/acme%2Fapp/issues"))
+        .and(query_param("updated_after", mid.to_rfc3339()))
+        .and(query_param_is_missing("page"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-next-page", "2")
+                .set_body_json(p1),
+        )
+        .expect(1)
+        .mount(&h.w.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/projects/acme%2Fapp/issues"))
+        .and(query_param("updated_after", mid.to_rfc3339()))
+        .and(query_param("page", "2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(p2))
+        .expect(1)
+        .mount(&h.w.server)
+        .await;
+
+    let first = h
+        .tracker()
+        .list_items(
+            h.integration_id(),
+            h.container_id(),
+            &TrackerListQuery {
+                updated_since: Timestamp(SINCE),
+                labels: Vec::new(),
+                state_names: Vec::new(),
+                cursor: Some(format!("since:{T1}")),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first.next_cursor.as_deref(),
+        Some(format!("since:{T1}:page:2").as_str())
+    );
+
+    let second = h
+        .tracker()
+        .list_items(
+            h.integration_id(),
+            h.container_id(),
+            &TrackerListQuery {
+                updated_since: Timestamp(SINCE),
+                labels: Vec::new(),
+                state_names: Vec::new(),
+                cursor: first.next_cursor,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(second.items[0].external_id, "11");
+    assert_eq!(second.next_cursor, None);
+}
+
+async fn hitting_raw_item_cap_on_the_final_page_returns_no_next_cursor(h: &GitHubHarness) {
+    let prs: Vec<Value> = (1..=(MAX_TRACKER_ITEMS * 5) as u64)
+        .map(|n| {
+            json!({
+                "number": n, "title": "PR", "state": "open", "updated_at": rfc3339(T1 + n as i64),
+                "pull_request": { "url": "x" }, "user": { "login": "mallory" }, "labels": [],
+            })
+        })
+        .collect();
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/app/issues"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(prs))
+        .expect(1)
+        .mount(&h.w.server)
+        .await;
+
+    let listing = h
+        .tracker()
+        .list_items(
+            h.integration_id(),
+            h.container_id(),
+            &TrackerListQuery {
+                updated_since: Timestamp(SINCE),
+                labels: Vec::new(),
+                state_names: Vec::new(),
+                cursor: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(listing.items.is_empty());
+    assert_eq!(listing.next_cursor, None);
+    assert_eq!(listing.resume_from, None);
 }
