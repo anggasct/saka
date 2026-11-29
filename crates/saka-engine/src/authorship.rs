@@ -218,7 +218,7 @@ impl Engine {
         cause: &Cause,
         action: Option<&Action<'_>>,
     ) -> Result<AuthorshipView> {
-        let project = self.project_of(id)?;
+        let project = self.require_active_project(id)?;
         let _guard = self.locked()?;
         self.check_mode(&project, mode)?;
         let now = self.now();
@@ -304,7 +304,7 @@ impl Engine {
         cause: &Cause,
         action: Option<&Action<'_>>,
     ) -> Result<AuthorshipView> {
-        let project = self.project_of(id)?;
+        let project = self.require_active_project(id)?;
         authorship::check_user_token_value(value.expose())?;
         let integration = self.token_integration(&project)?;
         let supported = self
@@ -388,7 +388,7 @@ impl Engine {
         cause: &Cause,
         action: Option<&Action<'_>>,
     ) -> Result<()> {
-        self.project_of(id)?;
+        self.require_active_project(id)?;
         let _guard = self.locked()?;
         let now = self.now();
         let current = self.store.read(|c| rows::project_authorship(c, id))?;

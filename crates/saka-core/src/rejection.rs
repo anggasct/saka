@@ -78,6 +78,10 @@ pub enum Rejection {
     NotFound,
     #[error("project is already registered")]
     ProjectExists { project_id: String },
+    #[error("project has active tasks or drafts")]
+    ProjectHasActiveTasks { tasks: Value, drafts: Value },
+    #[error("project has been removed")]
+    ProjectRemoved,
     #[error("spec slug is already used")]
     SpecSlugConflict { slug: String, path: String },
     #[error("the rendered spec does not hold exactly the input")]
@@ -290,6 +294,8 @@ impl Rejection {
             Rejection::FileNotFound { .. } => "file_not_found",
             Rejection::NotFound => "not_found",
             Rejection::ProjectExists { .. } => "project_exists",
+            Rejection::ProjectHasActiveTasks { .. } => "project_has_active_tasks",
+            Rejection::ProjectRemoved => "project_removed",
             Rejection::SpecSlugConflict { .. } => "spec_slug_conflict",
             Rejection::QuickSpecNotApproved { .. } => "quick_spec_not_approved",
             Rejection::QuickSpecRenderMismatch => "quick_spec_render_mismatch",
@@ -397,6 +403,9 @@ impl Rejection {
                 "review_outcome": review_outcome,
             }),
             Rejection::ProjectExists { project_id } => json!({ "project_id": project_id }),
+            Rejection::ProjectHasActiveTasks { tasks, drafts } => {
+                json!({ "tasks": tasks, "drafts": drafts })
+            }
             Rejection::SpecSlugConflict { slug, path } => json!({ "slug": slug, "path": path }),
             Rejection::QuickSpecNotApproved { code, spec } => json!({ "code": code, "spec": spec }),
             Rejection::TaskBranchConflict { branches } => json!({ "branches": branches }),

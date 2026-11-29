@@ -228,7 +228,7 @@ impl Engine {
 
     pub(crate) async fn incident_source_findings(&self) -> Vec<Finding> {
         let projects = match self.store.read(|c| {
-            list::project_ids(c)?
+            list::active_project_ids(c)?
                 .into_iter()
                 .map(|id| read::load_project(c, id))
                 .collect::<std::result::Result<Vec<_>, _>>()

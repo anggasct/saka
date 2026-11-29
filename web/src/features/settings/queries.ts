@@ -119,6 +119,23 @@ export async function reloadProject(
   );
 }
 
+export async function removeProject(
+  projectId: string,
+  reason: string,
+  cancelTasks: boolean,
+  idempotencyKey: string,
+): Promise<Project> {
+  return unwrap(
+    await api.POST("/api/v1/projects/{project_id}/actions/remove", {
+      params: {
+        path: { project_id: projectId },
+        header: headers(idempotencyKey),
+      },
+      body: { reason, cancel_tasks: cancelTasks },
+    }),
+  );
+}
+
 export async function putSecret(
   projectId: string,
   name: string,

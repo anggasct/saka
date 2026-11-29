@@ -102,8 +102,11 @@ impl Query {
     }
 }
 
-pub fn projects(conn: &Connection, page: &Page) -> Result<Vec<Project>> {
+pub fn projects(conn: &Connection, page: &Page, include_removed: bool) -> Result<Vec<Project>> {
     let mut q = Query::new();
+    if !include_removed {
+        q.clauses.push("removed_at IS NULL".into());
+    }
     q.after("created_at", page, true);
     let ids = q.run(
         conn,
@@ -151,6 +154,17 @@ pub fn project_ids(conn: &Connection) -> Result<Vec<ProjectId>> {
     Ok(out)
 }
 
+pub fn active_project_ids(conn: &Connection) -> Result<Vec<ProjectId>> {
+    let mut stmt =
+        conn.prepare("SELECT id FROM project WHERE removed_at IS NULL ORDER BY created_at, id")?;
+    let mut q = stmt.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = q.next()? {
+        out.push(ProjectId(uuid(row, "id")?));
+    }
+    Ok(out)
+}
+
 pub fn projects_bound_to(
     conn: &Connection,
     repos: &[RepoId],
@@ -158,7 +172,10 @@ pub fn projects_bound_to(
 ) -> Result<Vec<Project>> {
     let mut out = Vec::new();
     let mut stmt = conn.prepare(
-        "SELECT DISTINCT project_id FROM project_repo WHERE repo_id = ?1 AND project_id <> ?2",
+        "SELECT DISTINCT pr.project_id
+         FROM project_repo pr
+         JOIN project p ON p.id = pr.project_id
+         WHERE pr.repo_id = ?1 AND pr.project_id <> ?2 AND p.removed_at IS NULL",
     )?;
     let mut ids = Vec::new();
     for repo in repos {

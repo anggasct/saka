@@ -444,6 +444,9 @@ impl Engine {
         let _guard = self.locked()?;
         let now = self.now();
         let draft = self.load_draft(id)?;
+        if mode == Mode::Command {
+            self.require_active_project(draft.draft.project_id)?;
+        }
         let (mut round, packet_text) = match &input {
             Some(DraftInput::Linted(r)) => (Some(r.clone()), None),
             Some(DraftInput::EnvironmentPrepared { packet, .. }) => {
@@ -566,7 +569,7 @@ impl Engine {
         Ok(events)
     }
 
-    fn observe_draft(&self, e: &Event, d: &Draft) {
+    pub(crate) fn observe_draft(&self, e: &Event, d: &Draft) {
         let attempt = d.draft.attempt;
         let chat = d.draft.target_kind == TargetKind::None;
         match e {
@@ -673,7 +676,7 @@ impl Engine {
                 .create_conversation(project_id, new, cause, action)
                 .await;
         }
-        let (project, repo) = self.workspace_of(project_id)?;
+        let (project, repo) = self.active_workspace_of(project_id)?;
         let Some(path) = new.path.filter(|p| !p.is_empty()) else {
             return Err(invalid("path", "required"));
         };
@@ -817,7 +820,7 @@ impl Engine {
         if new.kind.is_some() {
             return Err(invalid("kind", "not_allowed"));
         }
-        let (project, repo) = self.workspace_of(project_id)?;
+        let (project, repo) = self.active_workspace_of(project_id)?;
         if new.context_paths.len() > MAX_CONTEXT_PATHS {
             return Err(invalid("context_paths", "too_many"));
         }

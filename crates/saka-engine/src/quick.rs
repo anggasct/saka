@@ -88,7 +88,7 @@ impl Engine {
                 code: problem.code.to_string(),
             });
         }
-        let (project, repo) = self.workspace_of(project_id)?;
+        let (project, repo) = self.active_workspace_of(project_id)?;
         if request.approve && !project.workflow.spec {
             return Err(Rejection::EntryPointDisabled { entry: "spec" }.into());
         }

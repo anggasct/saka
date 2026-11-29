@@ -560,7 +560,7 @@ impl Engine {
         let projects = self.store.read(|c| {
             let ids = match filter.project_id {
                 Some(id) => vec![id],
-                None => list::project_ids(c)?,
+                None => list::active_project_ids(c)?,
             };
             let mut out = Vec::with_capacity(ids.len());
             for id in ids {
@@ -569,7 +569,11 @@ impl Engine {
             Ok(out)
         })?;
         let mut ids: Vec<RepoId> = Vec::new();
-        for binding in projects.iter().flat_map(|p| &p.repos) {
+        for binding in projects
+            .iter()
+            .filter(|p| !p.is_removed())
+            .flat_map(|p| &p.repos)
+        {
             if !ids.contains(&binding.repo_id) {
                 ids.push(binding.repo_id);
             }
@@ -701,6 +705,16 @@ impl Engine {
         }
         for project in projects {
             let pid = project.id.0.to_string();
+            if project.is_removed() {
+                if filter.wants(CheckId::ProjectConfig) {
+                    planned.push(Planned {
+                        id: CheckId::ProjectConfig,
+                        subject: Subject::project(&pid, &project.name),
+                        run: async move { eval::project_config(project, &[]) }.boxed(),
+                    });
+                }
+                continue;
+            }
             if filter.wants(CheckId::ProjectUserToken) {
                 planned.push(Planned {
                     id: CheckId::ProjectUserToken,

@@ -600,10 +600,7 @@ impl Engine {
         cause: &Cause,
         action: Option<&Action<'_>>,
     ) -> Result<IssueIntakeView> {
-        let project = self
-            .store
-            .read(|c| read::load_project(c, project_id))?
-            .ok_or(Rejection::NotFound)?;
+        let project = self.require_active_project(project_id)?;
         let entry = project
             .workflow
             .issue

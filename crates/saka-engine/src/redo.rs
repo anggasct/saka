@@ -41,16 +41,13 @@ impl Engine {
         let _guard = self.locked()?;
         let now = self.now();
         let origin = self.load_task(id)?;
+        let bound = self.require_active_project(origin.item.project_id)?;
         if origin.item.version != expected_version {
             return Err(Rejection::VersionStale.into());
         }
         let mut ids = IdsSource(&*self.ports.ids);
         let mut ctx = Ctx { now, ids: &mut ids };
         let (revision, items) = self.redo_revision(&origin)?;
-        let bound = self
-            .store
-            .read(|c| read::load_project(c, origin.item.project_id))?
-            .ok_or(Rejection::NotFound)?;
         let current = revision.as_ref().map(|revision| Current {
             revision,
             repos: &bound.repos,

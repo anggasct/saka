@@ -285,7 +285,11 @@ impl Engine {
             }
         }
         repos.sort_by_key(|r| ids.iter().position(|id| *id == r.id));
-        let warnings = scope_warnings(&project, &others);
+        let warnings = if project.is_removed() {
+            Vec::new()
+        } else {
+            scope_warnings(&project, &others)
+        };
         Ok(ProjectView {
             project,
             repos,
@@ -296,8 +300,10 @@ impl Engine {
         })
     }
 
-    pub fn projects(&self, page: &Page) -> Result<Paged<ProjectView>> {
-        let rows = self.store.read(|c| list::projects(c, &probe(page)))?;
+    pub fn projects(&self, page: &Page, include_removed: bool) -> Result<Paged<ProjectView>> {
+        let rows = self
+            .store
+            .read(|c| list::projects(c, &probe(page), include_removed))?;
         let paged = paged(rows, page, |p| (p.created_at.0, p.id.0));
         Ok(Paged {
             items: paged

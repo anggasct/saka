@@ -181,8 +181,12 @@ pub fn load_tasks(
             ("SELECT value FROM json_each(?1)", vec![&ids_json])
         }
         TaskSet::Reconcile => (
-            "SELECT id FROM work_item WHERE state NOT IN ('done', 'cancelled')
-               OR spec_id IN (SELECT id FROM spec WHERE state = 'approved')
+            "SELECT id FROM work_item
+               WHERE (state NOT IN ('done', 'cancelled')
+                  AND project_id IN (SELECT id FROM project WHERE removed_at IS NULL))
+               OR spec_id IN (SELECT id FROM spec
+                  WHERE state = 'approved'
+                    AND project_id IN (SELECT id FROM project WHERE removed_at IS NULL))
                OR id IN (SELECT work_item_id FROM environment WHERE state IN ('ready', 'teardown_failed'))",
             vec![],
         ),
@@ -1349,9 +1353,10 @@ pub fn reconcile_specs(conn: &Connection) -> Result<Vec<Spec>> {
     let mut stmt = conn.prepare(concat!(
         "SELECT ",
         spec_columns!(),
-        " FROM spec WHERE state = 'approved'
-           OR id IN (SELECT depends_on_spec_id FROM spec_dependency)
-         ORDER BY approved_at, id"
+        " FROM spec
+          WHERE project_id IN (SELECT id FROM project WHERE removed_at IS NULL)
+            AND (state = 'approved' OR id IN (SELECT depends_on_spec_id FROM spec_dependency))
+          ORDER BY approved_at, id"
     ))?;
     let mut q = stmt.query([])?;
     let mut out = Vec::new();
@@ -1688,6 +1693,20 @@ pub fn load_project(conn: &Connection, id: ProjectId) -> Result<Option<Project>>
     Ok(Some(project))
 }
 
+pub fn active_work_item_ids(conn: &Connection, project: ProjectId) -> Result<Vec<WorkItemId>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM work_item
+         WHERE project_id = ?1 AND state NOT IN ('done', 'cancelled', 'superseded')
+         ORDER BY created_at, id",
+    )?;
+    let mut rows = stmt.query([project.0.to_string()])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(WorkItemId(uuid(row, "id")?));
+    }
+    Ok(out)
+}
+
 pub(crate) fn project_row(row: &Row<'_>) -> Result<Project> {
     Ok(Project {
         id: ProjectId(uuid(row, "id")?),
@@ -1702,6 +1721,9 @@ pub(crate) fn project_row(row: &Row<'_>) -> Result<Project> {
         hook_skip: json(row, "hook_skip")?,
         verify: json(row, "verify")?,
         repos: Vec::new(),
+        removed_at: opt_ts(row, "removed_at")?,
+        removed_reason: row.get("removed_reason")?,
+        removed_by: row.get("removed_by")?,
         created_at: ts(row, "created_at")?,
         updated_at: ts(row, "updated_at")?,
     })
@@ -1839,8 +1861,10 @@ pub fn last_repo_webhook_received_at(
 pub fn hook_candidates(conn: &Connection, repo: RepoId) -> Result<Vec<HookCandidate>> {
     let mut stmt = conn.prepare(
         "SELECT cr.id, cr.work_item_id, cr.project_id, cr.repo_id, cr.number, cr.head_sha
-         FROM change_request cr JOIN work_item w ON w.id = cr.work_item_id
-         WHERE cr.repo_id = ?1 AND cr.state = 'open'
+         FROM change_request cr
+         JOIN work_item w ON w.id = cr.work_item_id
+         JOIN project p ON p.id = cr.project_id
+         WHERE cr.repo_id = ?1 AND cr.state = 'open' AND p.removed_at IS NULL
            AND ((w.state = 'in_stage' AND (w.stage = 'dev' OR w.origin = 'external_change'
                   OR (w.stage = 'merge' AND w.stage_phase IN ('awaiting_ci', 'awaiting_merge'))))
                 OR w.state = 'blocked')

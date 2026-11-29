@@ -182,7 +182,9 @@ pub fn load(conn: &Connection, id: DeploymentId) -> Result<Option<Deployment>> {
 pub fn unfinished(conn: &Connection) -> Result<Vec<Deployment>> {
     query(
         conn,
-        "WHERE state IN ('queued','deploying','awaiting_ready','verifying') ORDER BY queued_at, id",
+        "WHERE state IN ('queued','deploying','awaiting_ready','verifying')
+           AND project_id IN (SELECT id FROM project WHERE removed_at IS NULL)
+         ORDER BY queued_at, id",
         &[],
     )
 }

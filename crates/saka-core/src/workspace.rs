@@ -193,8 +193,44 @@ pub fn evolve_project(project: Option<Project>, event: &Event, now: Timestamp) -
             hook_skip: hook_skip.clone(),
             verify: verify.clone(),
             repos: sorted(repos),
+            removed_at: None,
+            removed_reason: None,
+            removed_by: None,
             created_at: project.as_ref().map_or(now, |p| p.created_at),
             updated_at: now,
+        }),
+        Event::ProjectRemoved { reason, actor, .. } => project.map(|p| Project {
+            removed_at: Some(now),
+            removed_reason: Some(reason.clone()),
+            removed_by: Some(actor.clone()),
+            updated_at: now,
+            ..p
+        }),
+        Event::ProjectRestored {
+            name,
+            base_branch,
+            config_commit,
+            config_sha256,
+            workflow,
+            hook_skip,
+            verify,
+            repos,
+            ..
+        } => project.map(|p| Project {
+            name: name.clone(),
+            base_branch: base_branch.clone(),
+            config_commit: config_commit.clone(),
+            config_sha256: config_sha256.clone(),
+            config_error: None,
+            workflow: workflow.clone(),
+            hook_skip: hook_skip.clone(),
+            verify: verify.clone(),
+            repos: sorted(repos),
+            removed_at: None,
+            removed_reason: None,
+            removed_by: None,
+            updated_at: now,
+            ..p
         }),
         Event::ProjectConfigChanged {
             name,
@@ -253,7 +289,16 @@ fn sorted(repos: &[ProjectRepo]) -> Vec<ProjectRepo> {
 
 #[cfg(test)]
 mod tests {
-    use super::branch_ok;
+    use std::collections::BTreeMap;
+
+    use uuid::Uuid;
+
+    use super::{branch_ok, evolve_project};
+    use crate::event::Event;
+    use crate::ids::{ProjectId, RepoId};
+    use crate::model::ProjectRepo;
+    use crate::time::Timestamp;
+    use crate::workflow::Workflow;
 
     #[test]
     fn branch_names_follow_the_git_ref_rules_saka_relies_on() {
@@ -261,5 +306,63 @@ mod tests {
         for bad in ["", "-x", "a..b", "a b", "a/", "x.lock"] {
             assert!(!branch_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn evolve_project_marks_removed_and_clears_on_restore() {
+        let project_id = ProjectId(Uuid::nil());
+        let repo_id = RepoId(Uuid::nil());
+        let binding = ProjectRepo {
+            repo_id,
+            name: "app".into(),
+            is_default: true,
+            base_branch: "main".into(),
+            path_scope: vec!["**".into()],
+            autonomy: None,
+        };
+        let registered = Event::ProjectRegistered {
+            project_id,
+            name: "shop".into(),
+            workspace_repo_id: repo_id,
+            project_path: "docs".into(),
+            base_branch: "main".into(),
+            config_commit: "a".repeat(40),
+            config_sha256: format!("sha256:{}", "1".repeat(64)),
+            workflow: Workflow::default(),
+            hook_skip: Vec::new(),
+            verify: BTreeMap::new(),
+            repos: vec![binding.clone()],
+        };
+        let p = evolve_project(None, &registered, Timestamp(10)).unwrap();
+        assert!(!p.is_removed());
+        let removed = Event::ProjectRemoved {
+            project_id,
+            reason: "client finished".into(),
+            actor: "operator:local".into(),
+        };
+        let p = evolve_project(Some(p), &removed, Timestamp(20)).unwrap();
+        assert!(p.is_removed());
+        assert_eq!(p.removed_at, Some(Timestamp(20)));
+        assert_eq!(p.removed_reason.as_deref(), Some("client finished"));
+        assert_eq!(p.removed_by.as_deref(), Some("operator:local"));
+        let restored = Event::ProjectRestored {
+            project_id,
+            name: "shop-v2".into(),
+            base_branch: "main".into(),
+            config_commit: "b".repeat(40),
+            config_sha256: format!("sha256:{}", "2".repeat(64)),
+            workflow: Workflow::default(),
+            hook_skip: Vec::new(),
+            verify: BTreeMap::new(),
+            repos: vec![binding],
+        };
+        let p = evolve_project(Some(p), &restored, Timestamp(30)).unwrap();
+        assert!(!p.is_removed());
+        assert_eq!(p.name, "shop-v2");
+        assert_eq!(p.removed_at, None);
+        assert_eq!(p.removed_reason, None);
+        assert_eq!(p.removed_by, None);
+        assert_eq!(p.created_at, Timestamp(10));
+        assert_eq!(p.updated_at, Timestamp(30));
     }
 }

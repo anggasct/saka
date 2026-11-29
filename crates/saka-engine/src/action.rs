@@ -17,6 +17,7 @@ pub struct Reply {
 #[derive(Debug)]
 pub enum Produced<'a> {
     Project(&'a ProjectView),
+    ProjectRestored(&'a ProjectView),
     Reload(&'a crate::reload::ReloadView),
     ConfigCheck(&'a crate::config_check::ConfigCheckView),
     Spec(&'a SpecView, bool),

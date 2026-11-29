@@ -99,7 +99,7 @@ impl Engine {
     pub(crate) fn scan_jobs(&self, now: Timestamp) -> Result<Vec<(ProjectId, Job)>> {
         let period = self.cfg.loop_cfg.poll_interval_ms;
         let projects = self.store.read(|c| {
-            let ids = saka_store::list::project_ids(c)?;
+            let ids = saka_store::list::active_project_ids(c)?;
             ids.into_iter()
                 .filter_map(|id| read::load_project(c, id).transpose())
                 .collect::<std::result::Result<Vec<_>, _>>()
@@ -138,10 +138,7 @@ impl Engine {
 
     pub async fn scan_changes(&self, project_id: ProjectId, repo_id: RepoId) -> Result<ScanReport> {
         let started = std::time::Instant::now();
-        let project = self
-            .store
-            .read(|c| read::load_project(c, project_id))?
-            .ok_or(Rejection::NotFound)?;
+        let project = self.require_active_project(project_id)?;
         let Some(binding) = project.repos.iter().find(|r| r.repo_id == repo_id).cloned() else {
             return Ok(ScanReport::default());
         };
@@ -771,10 +768,7 @@ impl Engine {
                 code: "range".into(),
             });
         }
-        let project = self
-            .store
-            .read(|c| read::load_project(c, project_id))?
-            .ok_or(Rejection::NotFound)?;
+        let project = self.require_active_project(project_id)?;
         if project.workflow.change_request.is_none() {
             return Err(Rejection::EntryPointDisabled {
                 entry: "change_request",

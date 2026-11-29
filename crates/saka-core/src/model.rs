@@ -101,6 +101,9 @@ pub struct Project {
     pub hook_skip: Vec<String>,
     pub verify: BTreeMap<String, VerifySpec>,
     pub repos: Vec<ProjectRepo>,
+    pub removed_at: Option<Timestamp>,
+    pub removed_reason: Option<String>,
+    pub removed_by: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -134,6 +137,10 @@ pub fn step_repo(repos: &[ProjectRepo], name: Option<&str>) -> Option<RepoId> {
 }
 
 impl Project {
+    pub fn is_removed(&self) -> bool {
+        self.removed_at.is_some()
+    }
+
     pub fn default_repo(&self) -> Option<RepoId> {
         self.repos.iter().find(|r| r.is_default).map(|r| r.repo_id)
     }

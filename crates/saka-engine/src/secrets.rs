@@ -85,7 +85,7 @@ impl Engine {
         cause: &Cause,
         action: Option<&Action<'_>>,
     ) -> Result<()> {
-        self.require_project(project)?;
+        self.require_active_project(project)?;
         check_name(name)?;
         check_value(value)?;
         let _guard = self.locked()?;
@@ -133,7 +133,7 @@ impl Engine {
         cause: &Cause,
         action: Option<&Action<'_>>,
     ) -> Result<()> {
-        self.require_project(project)?;
+        self.require_active_project(project)?;
         check_name(name)?;
         let _guard = self.locked()?;
         let now = self.now();

@@ -272,6 +272,12 @@ pub struct Project {
     pub warnings: Vec<ProjectWarning>,
     /// The operator allows a `chore` override to turn the review stage off (`config.toml` `[workflow] allow_unreviewed_chore`).
     pub allow_unreviewed_chore: bool,
+    /// `active | removed`. A removed project stays readable for history, refuses mutations, and can be restored by re-registering.
+    pub status: String,
+    /// Timestamp when the project was removed, or `null` while active.
+    pub removed_at: Option<String>,
+    /// Operator reason recorded when the project was removed, or `null` while active.
+    pub removed_reason: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -347,6 +353,9 @@ impl Project {
                 })
                 .collect(),
             allow_unreviewed_chore: v.allow_unreviewed_chore,
+            status: if p.is_removed() { "removed" } else { "active" }.to_string(),
+            removed_at: opt_time(p.removed_at),
+            removed_reason: p.removed_reason.clone(),
             created_at: time(p.created_at),
             updated_at: time(p.updated_at),
         }
@@ -374,6 +383,16 @@ impl ProjectReload {
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReloadBody {}
+
+/// Request body that removes a project from Saka while keeping its history.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveProjectBody {
+    /// Why the project is being removed, 1 to 500 characters.
+    pub reason: String,
+    /// Cancel active tasks and drafts of the project before removing it; defaults to `false`.
+    pub cancel_tasks: Option<bool>,
+}
 
 /// Request body of a review request; no fields.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -3391,6 +3410,15 @@ pub struct SpecTemplate {
 pub struct ListQuery {
     pub cursor: Option<String>,
     pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ProjectListQuery {
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+    /// Include removed projects in the list; defaults to `false`.
+    pub include_removed: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]

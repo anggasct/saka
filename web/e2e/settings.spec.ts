@@ -41,6 +41,9 @@ const project = {
   config_sha256: `sha256:${"4b8e".padEnd(64, "0")}`,
   config_error: null,
   warnings: [],
+  status: "active",
+  removed_at: null,
+  removed_reason: null,
   created_at: AT,
   updated_at: AT,
 };

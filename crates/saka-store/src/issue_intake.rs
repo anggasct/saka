@@ -203,7 +203,9 @@ pub fn live_intakes_of_repo(
 
 pub fn live_issue_intakes(conn: &Connection) -> Result<Vec<IssueIntake>> {
     let mut stmt = conn.prepare(&format!(
-        "{SELECT} WHERE state NOT IN ('dismissed', 'closed', 'done') ORDER BY created_at, id"
+        "{SELECT} WHERE state NOT IN ('dismissed', 'closed', 'done')
+           AND project_id IN (SELECT id FROM project WHERE removed_at IS NULL)
+         ORDER BY created_at, id"
     ))?;
     let mut rows = stmt.query([])?;
     let mut out = Vec::new();

@@ -204,32 +204,71 @@ impl Engine {
             self.bind_repos(&p.bindings, Some(&p.workspace), &mut events)?;
         let workspace_repo_id = workspace_repo
             .ok_or_else(|| EngineError::Internal("project without a workspace repo".into()))?;
-        self.refuse_existing_project(workspace_repo_id, &p.project_path)?;
-        let project_id = ProjectId(self.new_id());
-        events.push(Event::ProjectRegistered {
-            project_id,
-            name: p.name.clone(),
-            workspace_repo_id,
-            project_path: p.project_path.clone(),
-            base_branch: p.base_branch.clone(),
-            config_commit: p.config_commit.clone(),
-            config_sha256: p.config_sha256.clone(),
-            workflow: p.workflow.clone(),
-            hook_skip: p.hook_skip.clone(),
-            verify: p.verify.clone(),
-            repos,
-        });
+        let existing = self.store.read(|c| {
+            let Some(id) = list::project_at(c, workspace_repo_id, &p.project_path)? else {
+                return Ok(None);
+            };
+            read::load_project(c, id)
+        })?;
+        let (project_id, prior, restored) = match existing {
+            Some(found) if !found.is_removed() => {
+                return Err(Rejection::ProjectExists {
+                    project_id: found.id.0.to_string(),
+                }
+                .into());
+            }
+            Some(found) => {
+                let id = found.id;
+                events.push(Event::ProjectRestored {
+                    project_id: id,
+                    name: p.name.clone(),
+                    base_branch: p.base_branch.clone(),
+                    config_commit: p.config_commit.clone(),
+                    config_sha256: p.config_sha256.clone(),
+                    workflow: p.workflow.clone(),
+                    hook_skip: p.hook_skip.clone(),
+                    verify: p.verify.clone(),
+                    repos,
+                });
+                (id, Some(found), true)
+            }
+            None => {
+                let id = ProjectId(self.new_id());
+                events.push(Event::ProjectRegistered {
+                    project_id: id,
+                    name: p.name.clone(),
+                    workspace_repo_id,
+                    project_path: p.project_path.clone(),
+                    base_branch: p.base_branch.clone(),
+                    config_commit: p.config_commit.clone(),
+                    config_sha256: p.config_sha256.clone(),
+                    workflow: p.workflow.clone(),
+                    hook_skip: p.hook_skip.clone(),
+                    verify: p.verify.clone(),
+                    repos,
+                });
+                (id, None, false)
+            }
+        };
         let mut batch = Batch::new(now);
         let project = self
-            .evolve_workspace(&mut batch, None, &events, project_id, cause)
+            .evolve_workspace(&mut batch, prior, &events, project_id, cause)
             .ok_or_else(|| EngineError::Internal("project not registered".into()))?;
         let view = self.project_view_with(project, &batch.repos)?;
         if let Some(action) = action {
-            let reply = (action.respond)(Produced::Project(&view));
+            let produced = if restored {
+                Produced::ProjectRestored(&view)
+            } else {
+                Produced::Project(&view)
+            };
+            let reply = (action.respond)(produced);
             batch.action =
                 Some(action.record(self, cause, Some(project_id), Some(project_id.0), reply));
         }
         self.commit(&batch)?;
+        if restored {
+            tracing::info!(project_id = %project_id, "workspace.project.restored");
+        }
         Ok(view)
     }
 
@@ -241,7 +280,7 @@ impl Engine {
         bytes: &[u8],
         cause: &Cause,
     ) -> Result<RegisteredSpec> {
-        let (project, repo) = self.workspace_of(project_id)?;
+        let (project, repo) = self.active_workspace_of(project_id)?;
         let file = SpecFile {
             path,
             source_commit,
@@ -504,10 +543,7 @@ impl Engine {
         let depends_on_line = saka_spec::parse(file_name, &row.content)
             .depends_on_line
             .unwrap_or(1);
-        let project = self
-            .store
-            .read(|c| read::load_project(c, spec.project_id))?
-            .ok_or(EngineError::Rejected(Rejection::NotFound))?;
+        let project = self.require_active_project(spec.project_id)?;
         if !project.workflow.spec {
             return Err(Rejection::EntryPointDisabled { entry: "spec" }.into());
         }
@@ -640,6 +676,7 @@ impl Engine {
             ))
         })?;
         let spec = spec.ok_or(EngineError::Rejected(Rejection::NotFound))?;
+        self.require_active_project(spec.project_id)?;
         let items: Vec<_> = tasks.iter().map(|t| t.item.clone()).collect();
         let events = spec::withdraw(&spec, &items, reason)?;
         let mut batch = Batch::new(now);
@@ -978,13 +1015,7 @@ impl Engine {
     ) -> Result<PermissionRule> {
         let _guard = self.locked()?;
         let now = self.now();
-        if self
-            .store
-            .read(|c| read::load_project(c, project))?
-            .is_none()
-        {
-            return Err(EngineError::Rejected(Rejection::NotFound));
-        }
+        self.require_active_project(project)?;
         let active = self
             .store
             .read(|c| read::active_permission_rules(c, project))?;
@@ -1025,6 +1056,7 @@ impl Engine {
             .store
             .read(|c| read::load_permission_rule(c, id))?
             .ok_or(EngineError::Rejected(Rejection::NotFound))?;
+        self.require_active_project(rule.project_id)?;
         let events = saka_core::rule::revoke(&rule, why)?;
         let mut batch = Batch::new(now);
         let mut after = Some(rule.clone());

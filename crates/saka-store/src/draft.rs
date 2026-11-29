@@ -21,7 +21,9 @@ pub enum DraftSet<'a> {
     Project(ProjectId),
 }
 
-const LIVE: &str = "SELECT id FROM spec_draft WHERE state NOT IN ('succeeded', 'cancelled')
+const LIVE: &str = "SELECT id FROM spec_draft
+    WHERE (state NOT IN ('succeeded', 'cancelled')
+           AND project_id IN (SELECT id FROM project WHERE removed_at IS NULL))
     OR id IN (SELECT spec_draft_id FROM environment
               WHERE spec_draft_id IS NOT NULL AND state IN ('preparing', 'ready', 'teardown_failed'))
     OR id IN (SELECT spec_draft_id FROM session

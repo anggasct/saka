@@ -930,7 +930,9 @@ pub(super) fn apply(t: &mut Task, event: &Event, now: Timestamp) {
         | E::ProjectAuthorshipSet { .. }
         | E::ProjectUserTokenSet { .. }
         | E::ProjectUserTokenRemoved { .. }
-        | E::ProjectUserTokenInvalidated { .. } => {}
+        | E::ProjectUserTokenInvalidated { .. }
+        | E::ProjectRemoved { .. }
+        | E::ProjectRestored { .. } => {}
         E::EnvironmentPrepared { .. }
         | E::EnvironmentTornDown { .. }
         | E::EnvironmentTeardownFailed { .. }

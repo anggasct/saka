@@ -84,7 +84,10 @@ fn architect_chat_migration_keeps_old_rows_and_enforces_checks() {
         conn.execute_batch(ROWS).unwrap();
     }
     let store = Store::open(&path, &dir.path().join("backups"), Timestamp(10)).unwrap();
-    assert_eq!(store.migration().applied, vec![52]);
+    assert_eq!(
+        store.migration().applied,
+        (52..=saka_store::latest_migration()).collect::<Vec<_>>()
+    );
     drop(store);
 
     let conn = Connection::open(&path).unwrap();

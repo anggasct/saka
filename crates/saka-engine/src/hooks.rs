@@ -360,12 +360,7 @@ impl Engine {
             .ok_or(EngineError::Rejected(
                 saka_core::rejection::Rejection::NotFound,
             ))?;
-        let project = self
-            .store
-            .read(|c| read::load_project(c, run.project_id))?
-            .ok_or(EngineError::Rejected(
-                saka_core::rejection::Rejection::NotFound,
-            ))?;
+        let project = self.require_active_project(run.project_id)?;
         let current = self
             .cfg
             .hooks

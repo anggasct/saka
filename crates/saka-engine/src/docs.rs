@@ -132,7 +132,7 @@ impl Engine {
         if bytes.len() as u64 > MAX_DOC_BYTES {
             return Err(invalid("content", "too_large"));
         }
-        let (project, repo) = self.workspace_of(project_id)?;
+        let (project, repo) = self.active_workspace_of(project_id)?;
         paths::check_doc_path(&project.project_path, path)
             .map_err(|issue| invalid("path", path_code(issue)))?;
         let written = self

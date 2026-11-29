@@ -718,7 +718,7 @@ impl Engine {
         let why = reason(why)?;
         let _guard = self.locked()?;
         let now = self.now();
-        let project = self.load_project_row(project_id)?;
+        let project = self.require_active_project(project_id)?;
         let env = self
             .environments_of(&project)
             .into_iter()
