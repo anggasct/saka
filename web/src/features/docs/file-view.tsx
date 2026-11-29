@@ -36,6 +36,15 @@ import { contextIssues, specLintSource } from "./spec-lint";
 import { chipOf, fileErrorText, saveErrorText, shortSha } from "./text";
 
 const MODE_KEY = "docs.mode";
+const EMPTY_ADDED_LINES: readonly number[] = [];
+
+export type ChatPreview = {
+  content: string | undefined;
+  loading: boolean;
+  error: unknown;
+  addedLines: readonly number[];
+  onRetry: () => void;
+};
 
 type Source = { content: string; blob: string | null; commit: string | null };
 
@@ -71,6 +80,8 @@ export function FileView({
   branch,
   buffer,
   notice,
+  chatPreview,
+  compactAside = false,
   onSaved,
 }: {
   projectId: string;
@@ -78,6 +89,8 @@ export function FileView({
   branch: string;
   buffer: string | undefined;
   notice?: string | undefined;
+  chatPreview?: ChatPreview | undefined;
+  compactAside?: boolean;
   onSaved: (path: string) => void;
 }) {
   const t = useT();
@@ -88,11 +101,13 @@ export function FileView({
     [intl],
   );
   const queryClient = useQueryClient();
+  const isReadOnly = chatPreview !== undefined;
   const isBuffer = buffer !== undefined;
-  const file = useDocFile(projectId, path, !isBuffer);
+  const file = useDocFile(projectId, path, !isBuffer && !isReadOnly);
   const server = useMemo(
-    () => (isBuffer ? undefined : serverSource(file.data, file.error)),
-    [isBuffer, file.data, file.error],
+    () =>
+      isBuffer || isReadOnly ? undefined : serverSource(file.data, file.error),
+    [isBuffer, isReadOnly, file.data, file.error],
   );
 
   const [base, setBase] = useState<Source | null>(() =>
@@ -115,6 +130,7 @@ export function FileView({
   const view = useRef<EditorView | null>(null);
 
   const dirty =
+    !isReadOnly &&
     base !== null &&
     content !== null &&
     (base.blob === null || content !== base.content);
@@ -129,17 +145,21 @@ export function FileView({
   }
 
   const serverBlob = server === undefined ? undefined : (server?.blob ?? null);
-  const conflictBlob =
-    staleBlob !== undefined
+  const conflictBlob = isReadOnly
+    ? undefined
+    : staleBlob !== undefined
       ? staleBlob
       : dirty && serverBlob !== undefined && serverBlob !== base.blob
         ? serverBlob
         : undefined;
 
-  const doc = useMemo(
-    () => (opened === null ? null : openDocument(opened.content)),
-    [opened],
-  );
+  const previewText = chatPreview?.content;
+  const doc = useMemo(() => {
+    if (isReadOnly) {
+      return previewText === undefined ? null : openDocument(previewText);
+    }
+    return opened === null ? null : openDocument(opened.content);
+  }, [isReadOnly, previewText, opened]);
 
   const tools = useSpecTools();
   const deferred = useDeferredValue(content);
@@ -341,20 +361,32 @@ export function FileView({
     />
   );
 
-  if (doc === null || base === null) {
+  if (doc === null || (!isReadOnly && base === null)) {
     return (
       <>
         <div className="min-w-0">
           <FileState
-            loading={!isBuffer && server === undefined && file.isPending}
-            error={server === undefined ? file.error : null}
-            missing={server === null}
+            loading={
+              isReadOnly
+                ? chatPreview.loading
+                : !isBuffer && server === undefined && file.isPending
+            }
+            error={
+              isReadOnly
+                ? chatPreview.error
+                : server === undefined
+                  ? file.error
+                  : null
+            }
+            missing={!isReadOnly && server === null}
             path={path}
             branch={branch}
-            onRetry={() => void file.refetch()}
+            onRetry={
+              isReadOnly ? chatPreview.onRetry : () => void file.refetch()
+            }
           />
         </div>
-        <div />
+        {!compactAside && <div />}
       </>
     );
   }
@@ -380,6 +412,27 @@ export function FileView({
       ? approved.source_commit
       : null;
 
+  const metaPanels = (
+    <>
+      <OutlinePanel headings={headings} onSelect={moveTo} />
+      {report?.isSpec === true && (
+        <SpecPanel
+          spec={spec.data}
+          loading={spec.isPending}
+          localIssues={report.issues}
+          serverIssues={serverIssues}
+          steps={steps}
+          problem={problem}
+        />
+      )}
+      {tools.isError && (
+        <p className="text-sm text-muted-foreground">
+          {t("docs.panel.checksUnavailable")}
+        </p>
+      )}
+    </>
+  );
+
   return (
     <>
       <div className="min-w-0 space-y-3">
@@ -393,15 +446,24 @@ export function FileView({
             {t("docs.mode.source")}
           </Button>
           <Button
-            disabled={!dirty || status.kind === "saving"}
-            onClick={() => void save(base.blob)}
+            disabled={isReadOnly || !dirty || status.kind === "saving"}
+            onClick={() => {
+              if (!isReadOnly && base !== null) {
+                void save(base.blob);
+              }
+            }}
           >
             {t("docs.save")}
           </Button>
         </div>
         <p role="status" className="min-h-5 text-sm text-muted-foreground">
-          {statusText}
+          {isReadOnly ? t("docs.chat.readOnlyStatus") : statusText}
         </p>
+        {isReadOnly && (
+          <p className="rounded-md border border-info bg-info p-3 text-sm text-info-foreground">
+            {t("docs.chat.readOnly")}
+          </p>
+        )}
         {notice !== undefined && (
           <p className="rounded-md border border-border bg-muted p-3 text-sm">
             {notice}
@@ -444,12 +506,14 @@ export function FileView({
             document={doc}
             label={t("docs.editor.label", { path })}
             preview={preview}
+            readOnly={isReadOnly}
             taskLabel={t("docs.editor.task")}
             lint={lint}
             chips={chips}
+            addedLines={chatPreview?.addedLines ?? EMPTY_ADDED_LINES}
             onChange={onChange}
             onSave={() => {
-              if (dirty) {
+              if (!isReadOnly && dirty) {
                 void save(
                   conflictBlob !== undefined ? conflictBlob : base.blob,
                 );
@@ -460,25 +524,11 @@ export function FileView({
             }}
           />
         </div>
+        {compactAside && <div className="space-y-4 pt-2">{metaPanels}</div>}
       </div>
-      <aside className="min-w-0 space-y-4">
-        <OutlinePanel headings={headings} onSelect={moveTo} />
-        {report?.isSpec === true && (
-          <SpecPanel
-            spec={spec.data}
-            loading={spec.isPending}
-            localIssues={report.issues}
-            serverIssues={serverIssues}
-            steps={steps}
-            problem={problem}
-          />
-        )}
-        {tools.isError && (
-          <p className="text-sm text-muted-foreground">
-            {t("docs.panel.checksUnavailable")}
-          </p>
-        )}
-      </aside>
+      {!compactAside && (
+        <aside className="min-w-0 space-y-4">{metaPanels}</aside>
+      )}
       {leaveDialog}
     </>
   );

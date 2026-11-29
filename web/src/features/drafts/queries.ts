@@ -17,7 +17,10 @@ export const draftKeys = {
   list: (projectId: string, filter: DraftFilter) =>
     [QUERY_ROOTS.specDrafts, "project", projectId, filter] as const,
   detail: (id: string) => [QUERY_ROOTS.specDrafts, "detail", id] as const,
-  content: (id: string) => [QUERY_ROOTS.specDrafts, "content", id] as const,
+  content: (id: string, path?: string) =>
+    path === undefined
+      ? ([QUERY_ROOTS.specDrafts, "content", id] as const)
+      : ([QUERY_ROOTS.specDrafts, "content", id, path] as const),
   changes: (id: string) => [QUERY_ROOTS.specDrafts, "changes", id] as const,
 };
 
@@ -38,9 +41,10 @@ export function useProjectDrafts(projectId: string, filter: DraftFilter) {
   });
 }
 
-export function useDraft(id: string) {
+export function useDraft(id: string, enabled = true) {
   return useQuery({
     queryKey: draftKeys.detail(id),
+    enabled: enabled && id !== "",
     queryFn: async ({ signal }) =>
       unwrap(
         await api.GET("/api/v1/spec-drafts/{spec_draft_id}", {
@@ -61,6 +65,28 @@ export function useDraftContent(id: string, enabled: boolean) {
       unwrap(
         await api.GET("/api/v1/spec-drafts/{spec_draft_id}/content", {
           params: { path: { spec_draft_id: id } },
+          signal,
+        }),
+      ),
+  });
+}
+
+export function useDraftContentAt(
+  id: string,
+  path: string | undefined,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: draftKeys.content(id, path),
+    enabled: enabled && id !== "" && path !== undefined && path !== "",
+    retry: false,
+    queryFn: async ({ signal }) =>
+      unwrap(
+        await api.GET("/api/v1/spec-drafts/{spec_draft_id}/content", {
+          params: {
+            path: { spec_draft_id: id },
+            ...(path === undefined ? {} : { query: { path } }),
+          },
           signal,
         }),
       ),
@@ -134,6 +160,7 @@ export async function messageDraft(
   id: string,
   text: string,
   idempotencyKey: string,
+  attachments?: readonly string[],
 ): Promise<void> {
   unwrap(
     await api.POST("/api/v1/spec-drafts/{spec_draft_id}/message", {
@@ -141,7 +168,10 @@ export async function messageDraft(
         path: { spec_draft_id: id },
         header: { "Idempotency-Key": idempotencyKey },
       },
-      body: { text },
+      body:
+        attachments !== undefined && attachments.length > 0
+          ? { text, attachments: [...attachments] }
+          : { text },
     }),
   );
 }
@@ -158,6 +188,20 @@ export async function commitDraft(
         header: { "Idempotency-Key": idempotencyKey },
       },
       body: { message },
+    }),
+  );
+}
+
+export async function closeDraft(
+  id: string,
+  idempotencyKey: string,
+): Promise<void> {
+  unwrap(
+    await api.POST("/api/v1/spec-drafts/{spec_draft_id}/close", {
+      params: {
+        path: { spec_draft_id: id },
+        header: { "Idempotency-Key": idempotencyKey },
+      },
     }),
   );
 }
