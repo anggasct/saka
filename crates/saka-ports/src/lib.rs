@@ -6,13 +6,13 @@ pub mod docs;
 pub mod env;
 pub mod git;
 pub mod hook;
-pub mod intake;
 pub mod regressions;
 pub mod scm;
 pub mod secret;
 pub mod signal;
 pub mod supervisor;
 pub mod toolchain;
+pub mod tracker;
 
 use saka_core::ids::IdSource;
 use saka_core::time::Timestamp;
@@ -46,11 +46,6 @@ pub use hook::{
     HostCommand, HostCommands, HostOutcome, Notification, Notifier, WebhookPost, WebhookReceipt,
     Webhooks,
 };
-pub use intake::{
-    IntakeCapabilities, IntakeSource, Issue, IssueCloseOutcome, IssueListing, IssueRef,
-    IssueSignal, IssueSignalKind, IssueState, IssueSummary, MAX_ISSUE_BODY_BYTES, MAX_ISSUES,
-    TRUNCATION_MARKER, clip_issue_body,
-};
 pub use regressions::{RegressionRefusal, Regressions, Requested};
 pub use scm::{
     ChangeCredential, ChangeOpening, ChangeSignal, ChangeSnapshot, ChangeSummary, DeviceCode,
@@ -73,6 +68,14 @@ pub use supervisor::{
     COMMAND_OUTPUT_MAX, CommandOutcome, CommandUnit, RunnerUnit, Supervisor, UnitLimits,
 };
 pub use toolchain::Toolchains;
+pub use tracker::{
+    ERR_TRACKER_CAPABILITY_UNSUPPORTED, ERR_TRACKER_CURSOR_INVALID, ERR_TRACKER_ITEM_INVALID,
+    ERR_TRACKER_ITEM_NOT_FOUND, ERR_TRACKER_RATE_LIMITED, ERR_TRACKER_UNAVAILABLE, ExternalLink,
+    MAX_TRACKER_BODY_BYTES, MAX_TRACKER_ITEMS, PostedTrackerComment, TRUNCATION_MARKER,
+    TrackerCapabilities, TrackerCloseOutcome, TrackerItem, TrackerItemListing, TrackerItemRef,
+    TrackerItemSummary, TrackerListQuery, TrackerRateLimit, TrackerSignal, TrackerSignalKind,
+    TrackerState, TrackerWebhookDelivery, WorkTracker, clip_tracker_body,
+};
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Timestamp;

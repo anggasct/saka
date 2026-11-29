@@ -6,19 +6,22 @@ use saka_core::time::Timestamp;
 use saka_core::vocab::SpecDraftState;
 use uuid::Uuid;
 
-use crate::codec::{json, opt_json, opt_uuid, u32_col, u64_col, uuid, vocab};
-use crate::error::Result;
-use crate::error::StoreError;
+use crate::codec::{json, opt_json, opt_uuid, u32_col, uuid, vocab};
+use crate::error::{Result, StoreError};
 use crate::list::{Key, Page};
 use crate::read::{load_repo, load_spec, one, ts};
-use crate::write::ChangeCursorRow;
+use crate::write::TrackerSignalCursorRow;
 
 fn intake(row: &Row<'_>) -> Result<IssueIntake> {
+    let external_id: String = row.get("external_id")?;
+    let number = external_id
+        .parse::<u64>()
+        .map_err(|_| StoreError::Corrupt(format!("invalid external_id: {external_id}")))?;
     Ok(IssueIntake {
         id: IssueIntakeId(uuid(row, "id")?),
         project_id: ProjectId(uuid(row, "project_id")?),
         repo_id: RepoId(uuid(row, "repo_id")?),
-        number: u64_col(row, "number")?,
+        number,
         url: row.get("url")?,
         title: row.get("title")?,
         author: row.get("author")?,
@@ -36,7 +39,7 @@ fn intake(row: &Row<'_>) -> Result<IssueIntake> {
     })
 }
 
-const SELECT: &str = concat!("SELECT ", issue_intake_columns!(), " FROM issue_intake");
+const SELECT: &str = concat!("SELECT ", tracker_intake_columns!(), " FROM tracker_intake");
 
 pub fn load_issue_intake(conn: &Connection, id: IssueIntakeId) -> Result<Option<IssueIntake>> {
     one(
@@ -117,16 +120,22 @@ pub fn intake_links(conn: &Connection, intake: &IssueIntake) -> Result<IntakeLin
     })
 }
 
-pub fn issue_cursors(conn: &Connection, repo: RepoId) -> Result<Vec<ChangeCursorRow>> {
+pub fn tracker_signal_cursors(
+    conn: &Connection,
+    integration_id: &str,
+    container_id: &str,
+) -> Result<Vec<TrackerSignalCursorRow>> {
     let mut stmt = conn.prepare(
-        "SELECT number, updated_at, through, seen_ids FROM issue_signal_cursor WHERE repo_id = ?1",
+        "SELECT external_id, updated_at, through, seen_ids FROM tracker_signal_cursor
+          WHERE integration_id = ?1 AND container_id = ?2",
     )?;
-    let mut rows = stmt.query([repo.0.to_string()])?;
+    let mut rows = stmt.query([integration_id, container_id])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
-        out.push(ChangeCursorRow {
-            repo_id: repo,
-            number: u64_col(row, "number")?,
+        out.push(TrackerSignalCursorRow {
+            integration_id: integration_id.to_string(),
+            container_id: container_id.to_string(),
+            external_id: row.get("external_id")?,
             updated_at: ts(row, "updated_at")?,
             through: ts(row, "through")?,
             seen_ids: json(row, "seen_ids")?,
@@ -135,15 +144,17 @@ pub fn issue_cursors(conn: &Connection, repo: RepoId) -> Result<Vec<ChangeCursor
     Ok(out)
 }
 
-pub fn issue_scan_cursor(
+pub fn tracker_scan_cursor(
     conn: &Connection,
     project_id: ProjectId,
-    repo_id: RepoId,
+    integration_id: &str,
+    container_id: &str,
 ) -> Result<Option<Timestamp>> {
     one(
         conn,
-        "SELECT through FROM issue_scan_cursor WHERE project_id = ?1 AND repo_id = ?2",
-        &[&project_id.to_string(), &repo_id.to_string()],
+        "SELECT through FROM tracker_scan_cursor
+          WHERE project_id = ?1 AND integration_id = ?2 AND container_id = ?3",
+        &[&project_id.to_string(), &integration_id, &container_id],
         |row| ts(row, "through"),
     )
 }
@@ -153,14 +164,13 @@ pub fn live_issue_intake(
     repo_id: RepoId,
     number: u64,
 ) -> Result<Option<IssueIntake>> {
-    let number = i64::try_from(number)
-        .map_err(|_| StoreError::Corrupt(format!("number out of range: {number}")))?;
+    let external_id = number.to_string();
     one(
         conn,
         &format!(
-            "{SELECT} WHERE repo_id = ?1 AND number = ?2 AND state NOT IN ('dismissed', 'closed', 'done')"
+            "{SELECT} WHERE repo_id = ?1 AND external_id = ?2 AND state NOT IN ('dismissed', 'closed', 'done')"
         ),
-        &[&repo_id.to_string(), &number],
+        &[&repo_id.to_string(), &external_id],
         intake,
     )
 }
@@ -176,8 +186,8 @@ pub fn issue_intake_of_spec(conn: &Connection, spec_id: SpecId) -> Result<Option
 
 pub fn open_issue_intakes(conn: &Connection, project_id: ProjectId) -> Result<u32> {
     let count: i64 = conn.query_row(
-        "SELECT count(*) FROM issue_intake WHERE project_id = ?1
-           AND state IN ('accepted', 'drafting', 'awaiting_approval', 'failed')",
+        "SELECT count(*) FROM tracker_intake WHERE project_id = ?1
+           AND state IN ('accepted', 'drafting', 'awaiting_decision', 'awaiting_approval', 'failed')",
         [project_id.to_string()],
         |r| r.get(0),
     )?;
@@ -191,7 +201,8 @@ pub fn live_intakes_of_repo(
 ) -> Result<Vec<IssueIntake>> {
     let mut stmt = conn.prepare(&format!(
         "{SELECT} WHERE project_id = ?1 AND repo_id = ?2
-           AND state NOT IN ('dismissed', 'closed', 'done') ORDER BY number"
+           AND state NOT IN ('dismissed', 'closed', 'done')
+         ORDER BY CAST(external_id AS INTEGER), external_id"
     ))?;
     let mut rows = stmt.query([project_id.to_string(), repo_id.to_string()])?;
     let mut out = Vec::new();

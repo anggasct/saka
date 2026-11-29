@@ -30,6 +30,7 @@ use client::Reply;
 pub use client::{GitLabClient, GitLabConfig};
 
 pub use diagnose::{TOKEN as GITLAB_DIAGNOSTICS, TOKEN_REQUIREMENTS, token_status};
+pub use issues::TRACKER_CAPABILITIES;
 
 pub const CAPABILITIES: ScmCapabilities = ScmCapabilities {
     provider: "gitlab",
@@ -562,7 +563,7 @@ impl Scm for GitLab {
     }
 
     async fn can_write(&self, repo: &RepoRef, login: &str) -> PortResult<bool> {
-        self.writer(repo, login).await
+        self.writer(&repo.full_name, login).await
     }
 
     async fn post_comment(&self, repo: &RepoRef, number: u64, body: &str) -> PortResult<()> {

@@ -377,6 +377,26 @@ impl GitHubApp {
             .await
     }
 
+    pub(super) async fn page(
+        &self,
+        full_name: &str,
+        url: Url,
+        items: Option<&str>,
+    ) -> PortResult<(Vec<Value>, Option<Url>)> {
+        let reply = self.call(full_name, Method::GET, url, None).await?;
+        if !reply.status.is_success() {
+            return Err(self.unexpected("list", &reply));
+        }
+        let list = match items {
+            Some(key) => reply.body[key].as_array().cloned(),
+            None => reply.body.as_array().cloned(),
+        };
+        let next = next_link(&reply.headers)
+            .and_then(|n| Url::parse(&n).ok())
+            .filter(|n| n.origin() == self.api.origin() && n.path().starts_with(self.api.path()));
+        Ok((list.unwrap_or_default(), next))
+    }
+
     pub async fn pages_up_to(
         &self,
         full_name: &str,
@@ -388,24 +408,13 @@ impl GitHubApp {
         let mut url = Some(first);
         for _ in 0..max_items.div_ceil(PAGE_ITEMS).max(1) {
             let Some(current) = url.take() else { break };
-            let reply = self.call(full_name, Method::GET, current, None).await?;
-            if !reply.status.is_success() {
-                return Err(self.unexpected("list", &reply));
-            }
-            let list = match items {
-                Some(key) => reply.body[key].as_array().cloned(),
-                None => reply.body.as_array().cloned(),
-            };
-            all.extend(list.unwrap_or_default());
+            let (list, next) = self.page(full_name, current, items).await?;
+            all.extend(list);
             if all.len() >= max_items {
                 all.truncate(max_items);
                 break;
             }
-            url = next_link(&reply.headers)
-                .and_then(|n| Url::parse(&n).ok())
-                .filter(|n| {
-                    n.origin() == self.api.origin() && n.path().starts_with(self.api.path())
-                });
+            url = next;
         }
         Ok(all)
     }

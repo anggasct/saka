@@ -14,6 +14,7 @@ pub mod logs;
 mod releases;
 mod signals;
 mod sim;
+pub mod tracker_conformance;
 mod world;
 
 pub use accounts::{

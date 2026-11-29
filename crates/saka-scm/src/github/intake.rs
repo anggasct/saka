@@ -180,10 +180,10 @@ impl GitHub {
         Ok(signals)
     }
 
-    pub(super) async fn writer(&self, repo: &RepoRef, login: &str) -> PortResult<bool> {
+    pub(super) async fn writer(&self, full_name: &str, login: &str) -> PortResult<bool> {
         let reply = self
             .repo_call(
-                &repo.full_name,
+                full_name,
                 Method::GET,
                 &["collaborators", login, "permission"],
                 None,

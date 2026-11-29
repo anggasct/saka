@@ -198,6 +198,30 @@ impl GitLabClient {
             .await
     }
 
+    pub(super) async fn page(
+        &self,
+        full_name: &str,
+        mut url: Url,
+        page: u32,
+    ) -> PortResult<(Vec<Value>, Option<u32>)> {
+        url.query_pairs_mut().append_pair("per_page", PAGE_SIZE);
+        if page > 1 {
+            url.query_pairs_mut().append_pair("page", &page.to_string());
+        }
+        let reply = self.call(full_name, Method::GET, url, None).await?;
+        if !reply.status.is_success() {
+            return Err(self.unexpected("list", &reply));
+        }
+        let list = reply.body.as_array().cloned().unwrap_or_default();
+        let next = reply
+            .headers
+            .get("x-next-page")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|n| *n > page);
+        Ok((list, next))
+    }
+
     pub(crate) async fn pages_up_to(
         &self,
         full_name: &str,
@@ -205,33 +229,17 @@ impl GitLabClient {
         max_items: usize,
     ) -> PortResult<Vec<Value>> {
         let mut all = Vec::new();
-        let mut url = first;
-        url.query_pairs_mut().append_pair("per_page", PAGE_SIZE);
         let mut page = 1_u32;
         for _ in 0..max_items.div_ceil(PAGE_ITEMS).max(1) {
-            let mut current = url.clone();
-            if page > 1 {
-                current
-                    .query_pairs_mut()
-                    .append_pair("page", &page.to_string());
-            }
-            let reply = self.call(full_name, Method::GET, current, None).await?;
-            if !reply.status.is_success() {
-                return Err(self.unexpected("list", &reply));
-            }
-            all.extend(reply.body.as_array().cloned().unwrap_or_default());
+            let (list, next) = self.page(full_name, first.clone(), page).await?;
+            all.extend(list);
             if all.len() >= max_items {
                 all.truncate(max_items);
                 break;
             }
-            let next = reply
-                .headers
-                .get("x-next-page")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.trim().parse::<u32>().ok());
             match next {
-                Some(n) if n > page => page = n,
-                _ => break,
+                Some(n) => page = n,
+                None => break,
             }
         }
         Ok(all)

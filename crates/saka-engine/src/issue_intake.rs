@@ -14,7 +14,10 @@ use saka_core::vocab::{
     WorkKind,
 };
 use saka_core::workflow::IssueEntry;
-use saka_ports::{IdsSource, Issue, IssueCloseOutcome, IssueRef, IssueState, IssueSummary};
+use saka_ports::{
+    ERR_TRACKER_ITEM_NOT_FOUND, IdsSource, TrackerCloseOutcome, TrackerItem, TrackerItemRef,
+    TrackerItemSummary,
+};
 use saka_spec::{Locale, QuickSpec, quick_slug};
 use saka_store::issue_intake as rows;
 use saka_store::list::Page;
@@ -175,7 +178,8 @@ impl Engine {
 
 pub(crate) struct Incoming<'a> {
     pub repo_id: RepoId,
-    pub summary: &'a IssueSummary,
+    pub number: u64,
+    pub summary: &'a TrackerItemSummary,
     pub cause: IssueCause,
     pub actor: String,
 }
@@ -444,7 +448,7 @@ impl Engine {
         let new = NewIntake {
             project_id: project.id,
             repo_id: incoming.repo_id,
-            number: summary.number,
+            number: incoming.number,
             url: summary.url.chars().take(URL_MAX).collect(),
             title: title.clone().unwrap_or_else(|| UNTITLED.to_string()),
             author,
@@ -617,22 +621,26 @@ impl Engine {
             (None, _) => return Err(crate::register::invalid("repo", "required")),
         };
         let repo = self.repo_ref_stored(binding.repo_id)?;
-        let issue = self
-            .ports
-            .intake
-            .issue(&IssueRef {
-                repo: repo.clone(),
-                number,
-            })
-            .await
-            .map_err(|e| match e.code.as_str() {
-                "issue_not_found" => EngineError::Rejected(Rejection::IssueNotFound),
-                "issue_is_change_request" => {
-                    crate::register::invalid("number", "is_change_request")
-                }
-                _ => EngineError::Port(e),
-            })?;
-        if issue.summary.state == IssueState::Closed {
+        let item_ref = TrackerItemRef {
+            integration_id: repo.integration_id.clone(),
+            container_id: repo.full_name.clone(),
+            external_id: number.to_string(),
+        };
+        let issue =
+            self.ports
+                .tracker
+                .get_item(&item_ref)
+                .await
+                .map_err(|e| match e.code.as_str() {
+                    ERR_TRACKER_ITEM_NOT_FOUND | "issue_not_found" => {
+                        EngineError::Rejected(Rejection::IssueNotFound)
+                    }
+                    "issue_is_change_request" => {
+                        crate::register::invalid("number", "is_change_request")
+                    }
+                    _ => EngineError::Port(e),
+                })?;
+        if issue.summary.state_closed {
             return Err(crate::register::invalid("number", "closed"));
         }
         let id = {
@@ -650,6 +658,7 @@ impl Engine {
                 &project,
                 Incoming {
                     repo_id: binding.repo_id,
+                    number,
                     summary: &issue.summary,
                     cause: IssueCause::Operator,
                     actor: cause.actor.clone(),
@@ -727,22 +736,19 @@ impl Engine {
             .clone()
             .ok_or(Rejection::EntryPointDisabled { entry: "issue" })?;
         let repo = self.repo_ref_stored(intake.repo_id)?;
-        let issue = match self
-            .ports
-            .intake
-            .issue(&IssueRef {
-                repo,
-                number: intake.number,
-            })
-            .await
-        {
+        let item_ref = TrackerItemRef {
+            integration_id: repo.integration_id,
+            container_id: repo.full_name,
+            external_id: intake.number.to_string(),
+        };
+        let issue = match self.ports.tracker.get_item(&item_ref).await {
             Ok(issue) => issue,
-            Err(e) if e.code == "issue_not_found" => {
+            Err(e) if e.code == ERR_TRACKER_ITEM_NOT_FOUND || e.code == "issue_not_found" => {
                 return self.close_from_job(intake).await;
             }
             Err(e) => return Err(e.into()),
         };
-        if issue.summary.state == IssueState::Closed {
+        if issue.summary.state_closed {
             return self.close_from_job(intake).await;
         }
         let Some(title) = clean_title(&issue.summary.title) else {
@@ -774,7 +780,7 @@ impl Engine {
         intake: &IssueIntake,
         project: &Project,
         entry: &IssueEntry,
-        issue: &Issue,
+        issue: &TrackerItem,
         title: &str,
         body: &str,
     ) -> Result<Effect> {
@@ -857,7 +863,7 @@ impl Engine {
         &self,
         intake: &IssueIntake,
         project: &Project,
-        issue: &Issue,
+        issue: &TrackerItem,
         title: &str,
         body: &str,
     ) -> Result<Effect> {
@@ -924,16 +930,18 @@ impl Engine {
             return Ok(Effect::Skipped);
         }
         let repo = self.repo_ref_of(repo_id)?;
-        match self
-            .ports
-            .intake
-            .close_issue(&IssueRef { repo, number })
-            .await
-        {
+        let item_ref = TrackerItemRef {
+            integration_id: repo.integration_id,
+            container_id: repo.full_name,
+            external_id: number.to_string(),
+        };
+        match self.ports.tracker.close_item(&item_ref).await {
             Ok(outcome) => {
                 let (by, label) = match outcome {
-                    IssueCloseOutcome::Closed => (IssueClosedBy::Saka, "closed"),
-                    IssueCloseOutcome::AlreadyClosed => (IssueClosedBy::Provider, "already_closed"),
+                    TrackerCloseOutcome::Closed => (IssueClosedBy::Saka, "closed"),
+                    TrackerCloseOutcome::AlreadyClosed => {
+                        (IssueClosedBy::Provider, "already_closed")
+                    }
                 };
                 self.counters.issue_close(label);
                 let cause = self.cause(SYSTEM_ACTOR);
@@ -977,14 +985,14 @@ impl Engine {
         }
         facts.public_url = self.cfg.public_url.clone();
         let repo = self.repo_ref_of(repo_id)?;
+        let item_ref = TrackerItemRef {
+            integration_id: repo.integration_id,
+            container_id: repo.full_name,
+            external_id: number.to_string(),
+        };
         let body = saka_core::issue_text::status_comment(event, &facts);
-        match self
-            .ports
-            .intake
-            .post_issue_comment(&IssueRef { repo, number }, &body)
-            .await
-        {
-            Ok(()) => {
+        match self.ports.tracker.post_comment(&item_ref, &body).await {
+            Ok(_) => {
                 self.counters.issue_comment("posted");
                 if let Some(id) = intake_id {
                     let cause = self.cause(SYSTEM_ACTOR);

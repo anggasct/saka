@@ -132,9 +132,20 @@ pub struct ChangeCursorRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueScanCursorRow {
+pub struct TrackerSignalCursorRow {
+    pub integration_id: String,
+    pub container_id: String,
+    pub external_id: String,
+    pub updated_at: Timestamp,
+    pub through: Timestamp,
+    pub seen_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackerScanCursorRow {
     pub project_id: ProjectId,
-    pub repo_id: RepoId,
+    pub integration_id: String,
+    pub container_id: String,
     pub through: Timestamp,
 }
 
@@ -174,8 +185,8 @@ pub struct Batch {
     pub webhook_deliveries: Vec<WebhookDeliveryRow>,
     pub prune_webhook_deliveries_before: Option<Timestamp>,
     pub change_cursors: Vec<ChangeCursorRow>,
-    pub issue_cursors: Vec<ChangeCursorRow>,
-    pub issue_scan_cursors: Vec<IssueScanCursorRow>,
+    pub tracker_signal_cursors: Vec<TrackerSignalCursorRow>,
+    pub tracker_scan_cursors: Vec<TrackerScanCursorRow>,
     pub open_changes_seen: Vec<(RepoId, Vec<u64>)>,
     pub user_link_authorizations: Vec<crate::user_link::AuthorizationRow>,
     pub user_links: Vec<crate::user_link::UserLinkRow>,
@@ -321,29 +332,32 @@ pub(crate) fn write(
             [before.0],
         )?;
     }
-    for c in &b.issue_cursors {
+    for c in &b.tracker_signal_cursors {
         tx.execute(
-            "INSERT INTO issue_signal_cursor (repo_id, number, updated_at, through, seen_ids)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (repo_id, number) DO UPDATE SET updated_at = excluded.updated_at,
+            "INSERT INTO tracker_signal_cursor (integration_id, container_id, external_id, updated_at, through, seen_ids)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (integration_id, container_id, external_id) DO UPDATE SET updated_at = excluded.updated_at,
                through = excluded.through, seen_ids = excluded.seen_ids",
             params![
-                c.repo_id.0.to_string(),
-                i64_of(c.number)?,
+                c.integration_id,
+                c.container_id,
+                c.external_id,
                 c.updated_at.0,
                 c.through.0,
                 to_json(&c.seen_ids)?,
             ],
         )?;
     }
-    for c in &b.issue_scan_cursors {
+    for c in &b.tracker_scan_cursors {
         tx.execute(
-            "INSERT INTO issue_scan_cursor (project_id, repo_id, through) VALUES (?1, ?2, ?3)
-             ON CONFLICT (project_id, repo_id) DO UPDATE SET through = excluded.through",
+            "INSERT INTO tracker_scan_cursor (project_id, integration_id, container_id, through)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (project_id, integration_id, container_id) DO UPDATE SET through = excluded.through",
             params![
                 c.project_id.0.to_string(),
-                c.repo_id.0.to_string(),
-                c.through.0
+                c.integration_id,
+                c.container_id,
+                c.through.0,
             ],
         )?;
     }
@@ -898,18 +912,30 @@ fn run(tx: &Transaction<'_>, project: ProjectId, rows: RunRows<'_>) -> Result<()
 }
 
 fn issue_intake(tx: &Transaction<'_>, i: &IssueIntake) -> Result<()> {
+    let (integration_id, provider, container_id): (String, String, String) = tx.query_row(
+        "SELECT integration_id, provider, full_name FROM repo WHERE id = ?1",
+        [i.repo_id.to_string()],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let external_id = i.number.to_string();
+    let display_key = format!("#{}", i.number);
     tx.execute(
-        "INSERT INTO issue_intake (id, project_id, repo_id, number, url, title, author, state, lane, kind, cause,
-           actor, spec_id, draft_id, failure, retries, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+        "INSERT INTO tracker_intake (id, project_id, integration_id, provider, container_id, external_id,
+           display_key, repo_id, url, title, author, state, lane, kind, cause, actor, spec_id, draft_id,
+           synced_state, failure, retries, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, NULL, ?19, ?20, ?21, ?22)
          ON CONFLICT (id) DO UPDATE SET state = excluded.state, spec_id = excluded.spec_id,
            draft_id = excluded.draft_id, failure = excluded.failure, retries = excluded.retries,
            updated_at = excluded.updated_at",
         params![
             i.id.to_string(),
             i.project_id.to_string(),
+            integration_id,
+            provider,
+            container_id,
+            external_id,
+            display_key,
             i.repo_id.to_string(),
-            i64_of(i.number)?,
             i.url,
             i.title,
             i.author,

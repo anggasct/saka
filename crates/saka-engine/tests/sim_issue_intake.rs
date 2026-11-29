@@ -42,7 +42,7 @@ fn intakes(sim: &Sim) -> Vec<IssueIntake> {
         .read(|c| {
             let mut all = rows::live_issue_intakes(c)?;
             for state in ["dismissed", "closed", "done"] {
-                let mut stmt = c.prepare("SELECT id FROM issue_intake WHERE state = ?1")?;
+                let mut stmt = c.prepare("SELECT id FROM tracker_intake WHERE state = ?1")?;
                 let ids: Vec<String> = stmt
                     .query_map([state], |r| r.get(0))?
                     .collect::<Result<_, _>>()?;

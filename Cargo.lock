@@ -5136,6 +5136,7 @@ dependencies = [
  "reqwest",
  "saka-core",
  "saka-ports",
+ "saka-testkit",
  "serde",
  "serde_json",
  "sha2 0.11.1",

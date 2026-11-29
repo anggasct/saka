@@ -26,11 +26,12 @@ use saka_env::{
 use saka_ports::BestEffort;
 use saka_ports::{
     ChangeOpening, ChangeSignal, ChangeSnapshot, ChangeSummary, Clock, DeviceCode, DevicePoll,
-    EnqueueOutcome, GitAccess, GitRemote, IdentityLookup, Ids, IntakeCapabilities, IntakeSource,
-    Issue, IssueCloseOutcome, IssueListing, IssueRef, IssueSignal, MergeOutcome, MergeRequest,
-    OpenChangeRequest, PortError, PortResult, PostedReview, PushOutcome, PushRequest, RepoAccess,
-    RepoInfo, RepoRef, Repos, RerunOutcome, ReviewPost, Scm, ScmCapabilities, StatusReport,
-    TokenRefresh, UnitLimits, UpdateOutcome, WebhookDelivery,
+    EnqueueOutcome, ExternalLink, GitAccess, GitRemote, IdentityLookup, Ids, MergeOutcome,
+    MergeRequest, OpenChangeRequest, PortError, PortResult, PostedReview, PostedTrackerComment,
+    PushOutcome, PushRequest, RepoAccess, RepoInfo, RepoRef, Repos, RerunOutcome, ReviewPost, Scm,
+    ScmCapabilities, StatusReport, TokenRefresh, TrackerCapabilities, TrackerCloseOutcome,
+    TrackerItem, TrackerItemListing, TrackerItemRef, TrackerListQuery, TrackerSignal, TrackerState,
+    TrackerWebhookDelivery, UnitLimits, UpdateOutcome, WebhookDelivery, WorkTracker,
 };
 use saka_scm::{GitHub, GitHubApp, GitHubConfig, GitLab, GitLabClient, GitLabConfig};
 use saka_store::{Store, StoreError};
@@ -73,53 +74,110 @@ fn unknown_integration(id: &str) -> PortError {
     PortError::permanent("scm_integration_unknown", json!({ "integration_id": id }))
 }
 
-struct IntakeRouter(HashMap<String, Arc<dyn IntakeSource>>);
+struct TrackerRouter(HashMap<String, Arc<dyn WorkTracker>>);
 
-impl IntakeRouter {
-    fn get(&self, id: &str) -> PortResult<&Arc<dyn IntakeSource>> {
+impl TrackerRouter {
+    fn get(&self, id: &str) -> PortResult<&Arc<dyn WorkTracker>> {
         self.0.get(id).ok_or_else(|| unknown_integration(id))
     }
 }
 
 #[async_trait]
-impl IntakeSource for IntakeRouter {
-    fn capabilities(&self, integration_id: &str) -> Option<IntakeCapabilities> {
+impl WorkTracker for TrackerRouter {
+    fn capabilities(&self, integration_id: &str) -> Option<TrackerCapabilities> {
         self.0.get(integration_id)?.capabilities(integration_id)
     }
-    async fn list_issues(
+
+    async fn list_items(
         &self,
-        repo: &RepoRef,
-        updated_since: saka_core::time::Timestamp,
-        labels: &[String],
-    ) -> PortResult<IssueListing> {
-        self.get(&repo.integration_id)?
-            .list_issues(repo, updated_since, labels)
+        integration_id: &str,
+        container_id: &str,
+        query: &TrackerListQuery,
+    ) -> PortResult<TrackerItemListing> {
+        self.get(integration_id)?
+            .list_items(integration_id, container_id, query)
             .await
     }
-    async fn issue(&self, issue: &IssueRef) -> PortResult<Issue> {
-        self.get(&issue.repo.integration_id)?.issue(issue).await
+
+    async fn get_item(&self, item: &TrackerItemRef) -> PortResult<TrackerItem> {
+        self.get(&item.integration_id)?.get_item(item).await
     }
-    async fn issue_signals(
+
+    async fn item_signals(
         &self,
-        issue: &IssueRef,
+        item: &TrackerItemRef,
         since: saka_core::time::Timestamp,
-    ) -> PortResult<Vec<IssueSignal>> {
-        self.get(&issue.repo.integration_id)?
-            .issue_signals(issue, since)
+    ) -> PortResult<Vec<TrackerSignal>> {
+        self.get(&item.integration_id)?
+            .item_signals(item, since)
             .await
     }
-    async fn can_write(&self, repo: &RepoRef, login: &str) -> PortResult<bool> {
-        IntakeSource::can_write(self.get(&repo.integration_id)?.as_ref(), repo, login).await
-    }
-    async fn post_issue_comment(&self, issue: &IssueRef, body: &str) -> PortResult<()> {
-        self.get(&issue.repo.integration_id)?
-            .post_issue_comment(issue, body)
+
+    async fn can_write(
+        &self,
+        integration_id: &str,
+        container_id: &str,
+        actor: &str,
+    ) -> PortResult<bool> {
+        self.get(integration_id)?
+            .can_write(integration_id, container_id, actor)
             .await
     }
-    async fn close_issue(&self, issue: &IssueRef) -> PortResult<IssueCloseOutcome> {
-        self.get(&issue.repo.integration_id)?
-            .close_issue(issue)
+
+    async fn post_comment(
+        &self,
+        item: &TrackerItemRef,
+        body: &str,
+    ) -> PortResult<PostedTrackerComment> {
+        self.get(&item.integration_id)?
+            .post_comment(item, body)
             .await
+    }
+
+    async fn close_item(&self, item: &TrackerItemRef) -> PortResult<TrackerCloseOutcome> {
+        self.get(&item.integration_id)?.close_item(item).await
+    }
+
+    async fn list_states(
+        &self,
+        integration_id: &str,
+        container_id: &str,
+    ) -> PortResult<Vec<TrackerState>> {
+        self.get(integration_id)?
+            .list_states(integration_id, container_id)
+            .await
+    }
+
+    async fn transition_state(&self, item: &TrackerItemRef, state_id: &str) -> PortResult<()> {
+        self.get(&item.integration_id)?
+            .transition_state(item, state_id)
+            .await
+    }
+
+    async fn list_external_links(&self, item: &TrackerItemRef) -> PortResult<Vec<ExternalLink>> {
+        self.get(&item.integration_id)?
+            .list_external_links(item)
+            .await
+    }
+
+    async fn attach_link(&self, item: &TrackerItemRef, link: &ExternalLink) -> PortResult<()> {
+        self.get(&item.integration_id)?
+            .attach_link(item, link)
+            .await
+    }
+
+    fn webhook_configured(&self, integration_id: &str) -> PortResult<bool> {
+        self.get(integration_id)?.webhook_configured(integration_id)
+    }
+
+    fn verify_webhook(
+        &self,
+        integration_id: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> PortResult<TrackerWebhookDelivery> {
+        self.get(integration_id)?
+            .verify_webhook(integration_id, headers, body)
     }
 }
 
@@ -404,7 +462,7 @@ impl ScmClient {
         self,
         repos: Arc<dyn Repos>,
         secret: Option<Vec<u8>>,
-    ) -> (Arc<dyn Scm>, Arc<dyn IntakeSource>) {
+    ) -> (Arc<dyn Scm>, Arc<dyn WorkTracker>) {
         match self {
             ScmClient::GitHub(app) => {
                 let github = GitHub::new(app, repos);
@@ -997,15 +1055,15 @@ async fn run(
         )),
     ));
     let mut scm_adapters = HashMap::new();
-    let mut intake_adapters = HashMap::new();
+    let mut tracker_adapters = HashMap::new();
     for (id, client) in clients {
         let secret = webhooks.secrets.remove(&id);
-        let (scm, intake) = client.adapters(repos.clone(), secret);
+        let (scm, tracker) = client.adapters(repos.clone(), secret);
         scm_adapters.insert(id.clone(), scm);
-        intake_adapters.insert(id, intake);
+        tracker_adapters.insert(id, tracker);
     }
     let scm = ScmRouter(scm_adapters);
-    let intake = IntakeRouter(intake_adapters);
+    let tracker = TrackerRouter(tracker_adapters);
     if let Some((code, integration)) = capability_refusal(cfg, |id| scm.capabilities(id)) {
         tracing::error!(code, integration = %integration, "the integration lacks a capability the config asks for");
         stop_http(&stop, http).await;
@@ -1091,7 +1149,7 @@ async fn run(
             entropy: Arc::new(OsEntropy),
             env: repos.clone(),
             scm: Arc::new(scm),
-            intake: Arc::new(intake),
+            tracker: Arc::new(tracker),
             agents: Arc::new(agents),
             docs: Arc::new(GitDocs::new(repos)),
             toolchains,
