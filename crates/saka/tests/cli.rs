@@ -3711,3 +3711,304 @@ fn a_cancelled_step_is_redone_from_the_cli_and_both_tasks_show_the_link() {
     let raw = saka(&server, &["--json", "task", "show", &id]);
     assert_eq!(json(&raw)["redone_by"]["key"], format!("{key}.2"));
 }
+
+#[test]
+fn spec_chat_waits_attaches_reads_content_and_commits() {
+    use saka_core::vocab::{DraftMode, SessionState, SpecDraftState, TargetKind};
+    use saka_testkit::DraftTurn;
+    use std::io::BufRead;
+
+    let mut sim = Sim::new(SimConfig::default());
+    sim.world.put_doc("docs/prd.md", b"# PRD v1\n");
+    sim.world.put_doc("shared/glossary.md", b"# Glossary\n");
+    let server = serve(&sim);
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    sim.world.script_draft(vec![
+        DraftTurn::WriteAll(vec![
+            ("docs/notes.md".into(), b"# Notes\nhello\n".to_vec()),
+            ("docs/specs/chat-spec.md".into(), draft_spec(false)),
+        ]),
+        DraftTurn::WriteAll(vec![
+            ("docs/notes.md".into(), b"# Notes\nupdated\n".to_vec()),
+            ("docs/specs/chat-spec.md".into(), draft_spec(true)),
+        ]),
+    ]);
+    let awaiting = |id: saka_core::ids::SpecDraftId, rounds: u32| {
+        move |s: &Sim| {
+            let d = s.draft(id);
+            d.draft.state == SpecDraftState::AwaitingOperator
+                && d.attempt.as_ref().is_some_and(|a| a.rounds == rounds)
+                && d.session
+                    .as_ref()
+                    .is_some_and(|x| x.state == SessionState::Idle)
+        }
+    };
+
+    let waiting = {
+        let mut child = Command::new(SAKA)
+            .arg("--server")
+            .arg(&server)
+            .args([
+                "spec",
+                "chat",
+                "tasks",
+                "--message",
+                "Review the project docs.",
+                "--context",
+                "shared/glossary.md",
+                "--context",
+                "docs/prd.md",
+                "--wait",
+            ])
+            .env_remove("SAKA_CONFIG")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        Waiting {
+            id: saka_core::ids::SpecDraftId(line.trim().parse().unwrap()),
+            child,
+        }
+    };
+    let id = waiting.id;
+    let arg = id.0.to_string();
+    drive(&mut sim, awaiting(id, 1));
+    let (c, out, e) = finished(waiting);
+    assert_eq!(c, 0, "{e}");
+    assert!(out.contains("awaiting_operator"), "{out}");
+    assert!(
+        out.contains(&format!("{arg}  -  awaiting_operator")),
+        "{out}"
+    );
+    assert!(out.contains("docs/specs/chat-spec.md: line "), "{out}");
+    assert!(out.contains("idle_expires_at "), "{out}");
+    assert!(out.contains("actions message,discard,cancel"), "{out}");
+    assert_eq!(sim.draft(id).draft.mode, DraftMode::Session);
+    assert_eq!(sim.draft(id).draft.target_kind, TargetKind::None);
+    assert_eq!(sim.draft(id).draft.path, None);
+
+    let listed = saka(&server, &["draft", "list", "tasks"]);
+    assert_eq!(code(&listed), 0, "{}", err(&listed));
+    assert!(
+        stdout(&listed).contains(&format!("{arg}  -  awaiting_operator")),
+        "{}",
+        stdout(&listed)
+    );
+
+    let changes = saka(&server, &["draft", "changes", &arg]);
+    assert_eq!(code(&changes), 0, "{}", err(&changes));
+    assert!(
+        stdout(&changes).contains("added docs/notes.md"),
+        "{}",
+        stdout(&changes)
+    );
+    assert!(
+        stdout(&changes).contains("added docs/specs/chat-spec.md"),
+        "{}",
+        stdout(&changes)
+    );
+    assert!(
+        stdout(&changes).contains("lint failed"),
+        "{}",
+        stdout(&changes)
+    );
+    assert!(
+        stdout(&changes).contains("docs/specs/chat-spec.md: line "),
+        "{}",
+        stdout(&changes)
+    );
+    let changes_json = saka(&server, &["--json", "draft", "changes", &arg]);
+    assert_eq!(code(&changes_json), 0, "{}", err(&changes_json));
+    let cj = json(&changes_json);
+    assert_eq!(cj["lint"]["scope"], "changes");
+    assert_eq!(cj["lint"]["passed"], false);
+    assert_eq!(cj["lint"]["findings"][0]["path"], "docs/specs/chat-spec.md");
+
+    let refused_close = saka(&server, &["draft", "close", &arg]);
+    assert_eq!(code(&refused_close), 4, "409 draft_has_changes");
+    assert!(
+        err(&refused_close).contains("draft_has_changes"),
+        "{}",
+        err(&refused_close)
+    );
+
+    let no_path = saka(&server, &["draft", "content", &arg]);
+    assert_eq!(code(&no_path), 1, "422 validation_failed");
+    assert!(
+        err(&no_path).contains("validation_failed"),
+        "{}",
+        err(&no_path)
+    );
+    let missing_file = saka(
+        &server,
+        &["draft", "content", &arg, "--path", "docs/missing.md"],
+    );
+    assert_eq!(code(&missing_file), 1, "404 file_not_found");
+    assert!(
+        err(&missing_file).contains("file_not_found"),
+        "{}",
+        err(&missing_file)
+    );
+
+    let raw_content = saka(
+        &server,
+        &["draft", "content", &arg, "--path", "docs/notes.md"],
+    );
+    assert_eq!(code(&raw_content), 0, "{}", err(&raw_content));
+    assert_eq!(stdout(&raw_content), "# Notes\nhello\n");
+    let json_content = saka(
+        &server,
+        &[
+            "--json",
+            "draft",
+            "content",
+            &arg,
+            "--path",
+            "docs/notes.md",
+        ],
+    );
+    assert_eq!(code(&json_content), 0, "{}", err(&json_content));
+    let j = json(&json_content);
+    assert_eq!(j["path"], "docs/notes.md");
+    assert_eq!(j["content"], "# Notes\nhello\n");
+    assert_eq!(j["source"], "worktree");
+
+    let sent = saka(
+        &server,
+        &[
+            "draft",
+            "message",
+            &arg,
+            "Fix the spec.",
+            "--attach",
+            "shared/glossary.md",
+            "--attach",
+            "docs/prd.md",
+        ],
+    );
+    assert_eq!(code(&sent), 0, "{}", err(&sent));
+    assert_eq!(stdout(&sent).trim(), format!("{arg} drafting"));
+    drive(&mut sim, awaiting(id, 2));
+
+    let prompts = sim.world.prompts();
+    assert_eq!(
+        prompts[1],
+        "Fix the spec.\n\nOperator points at:\nshared/glossary.md\ndocs/prd.md\n"
+    );
+
+    let ready = saka(&server, &["draft", "show", &arg]);
+    assert_eq!(code(&ready), 0, "{}", err(&ready));
+    assert!(
+        stdout(&ready).contains("actions message,commit,discard,cancel"),
+        "{}",
+        stdout(&ready)
+    );
+
+    let updated_content = saka(
+        &server,
+        &["draft", "content", &arg, "--path", "docs/notes.md"],
+    );
+    assert_eq!(code(&updated_content), 0, "{}", err(&updated_content));
+    assert_eq!(stdout(&updated_content), "# Notes\nupdated\n");
+
+    let committed = saka(
+        &server,
+        &["draft", "commit", &arg, "--message", "docs: chat update"],
+    );
+    assert_eq!(code(&committed), 0, "{}", err(&committed));
+    drive(&mut sim, |s| {
+        draft_state(s, id) == SpecDraftState::Succeeded
+    });
+    assert_eq!(
+        sim.world.doc_commits()[0].message.as_deref(),
+        Some("docs: chat update")
+    );
+
+    let shown = saka(&server, &["draft", "show", &arg]);
+    assert_eq!(code(&shown), 0, "{}", err(&shown));
+    assert!(stdout(&shown).contains("commit "), "{}", stdout(&shown));
+    assert!(
+        stdout(&shown).contains("docs/specs/chat-spec.md"),
+        "{}",
+        stdout(&shown)
+    );
+    let shown_json = saka(&server, &["--json", "draft", "show", &arg]);
+    assert_eq!(code(&shown_json), 0, "{}", err(&shown_json));
+    let sj = json(&shown_json);
+    assert!(sj["path"].is_null());
+    assert!(sj["commit"].is_string());
+    assert_eq!(sj["specs"].as_array().unwrap().len(), 1);
+    assert_eq!(sj["specs"][0]["path"], "docs/specs/chat-spec.md");
+}
+
+#[test]
+fn spec_chat_close_and_json_wait_match_session_conventions() {
+    use saka_core::vocab::SpecDraftState;
+    use saka_testkit::DraftTurn;
+
+    let mut sim = Sim::new(SimConfig::default());
+    sim.world.put_doc("docs/prd.md", b"# PRD v1\n");
+    let server = serve(&sim);
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    sim.world.script_draft(vec![DraftTurn::Nothing]);
+
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(tmp.path(), "Answer a quick question about PRD.").unwrap();
+
+    let mut child = Command::new(SAKA)
+        .arg("--server")
+        .arg(&server)
+        .arg("--json")
+        .args([
+            "spec",
+            "chat",
+            "tasks",
+            "--message-file",
+            tmp.path().to_str().unwrap(),
+            "--wait",
+        ])
+        .env_remove("SAKA_CONFIG")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drive(&mut sim, |_| child.try_wait().unwrap().is_some());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(code(&out), 0, "{}", err(&out));
+    let created = json(&out);
+    assert_eq!(created["state"], "awaiting_operator");
+    assert_eq!(created["target_kind"], "none");
+    assert!(created["path"].is_null());
+    assert!(created["idle_expires_at"].is_string());
+    assert!(
+        created["available_actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "close"),
+        "{created}"
+    );
+    let arg = created["id"].as_str().unwrap().to_string();
+    let id = saka_core::ids::SpecDraftId(arg.parse().unwrap());
+
+    let closed = saka(&server, &["--json", "draft", "close", &arg]);
+    assert_eq!(code(&closed), 0, "{}", err(&closed));
+    let cj = json(&closed);
+    assert_eq!(cj["state"], "succeeded");
+    assert!(cj["commit"].is_null());
+    assert_eq!(draft_state(&sim, id), SpecDraftState::Succeeded);
+
+    let closed_again = saka(&server, &["draft", "close", &arg]);
+    assert_eq!(code(&closed_again), 4, "409 already closed");
+
+    drive(&mut sim, |s| s.world.stats().teardowns >= 1);
+    let after_teardown = saka(
+        &server,
+        &["draft", "content", &arg, "--path", "docs/prd.md"],
+    );
+    assert_eq!(code(&after_teardown), 1, "404 after teardown");
+}
