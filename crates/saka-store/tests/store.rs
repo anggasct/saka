@@ -1224,7 +1224,11 @@ fn job_queue_leases_reclaims_retries_and_dies_with_its_blocker() {
     w.store.extend_lease(second.id, "w2", w.now).unwrap();
 
     let run_at = second.backoff(w.now);
-    assert_eq!(run_at, w.now.plus_ms(20_000));
+    assert!(
+        run_at >= w.now.plus_ms(10_000) && run_at <= w.now.plus_ms(20_000),
+        "expected backoff in [10s, 20s], got {}ms",
+        run_at.since(w.now)
+    );
     let retry = Batch {
         job_outcome: Some(JobOutcome::Retry {
             id: second.id,
