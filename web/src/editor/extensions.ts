@@ -13,6 +13,7 @@ import {
   keymap,
 } from "@codemirror/view";
 
+import { addedLinesField } from "./added-lines";
 import { chipField } from "./chips";
 import { Frontmatter } from "./frontmatter";
 import { livePreview } from "./live-preview";
@@ -24,6 +25,7 @@ export type EditorConfig = {
   lineSeparator: LineSeparator;
   label: string;
   preview: boolean;
+  readOnly?: boolean;
   taskLabel: string;
   lint: LintSource | null;
   onSave: () => void;
@@ -36,6 +38,7 @@ export class EditorCompartments {
   readonly preview = new Compartment();
   readonly lint = new Compartment();
   readonly label = new Compartment();
+  readonly readOnly = new Compartment();
 
   previewExtension(preview: boolean, taskLabel: string): Extension {
     return preview ? livePreview(taskLabel) : [];
@@ -52,6 +55,15 @@ export class EditorCompartments {
 
   labelExtension(label: string): Extension {
     return EditorView.contentAttributes.of({ "aria-label": label });
+  }
+
+  readOnlyExtension(readOnly: boolean): Extension {
+    return readOnly
+      ? [
+          EditorState.readOnly.of(true),
+          EditorView.contentAttributes.of({ "aria-readonly": "true" }),
+        ]
+      : [];
   }
 }
 
@@ -80,11 +92,15 @@ export function editorExtensions(
       ...historyKeymap,
     ]),
     chipField,
+    addedLinesField,
     compartments.preview.of(
       compartments.previewExtension(config.preview, config.taskLabel),
     ),
     compartments.lint.of(compartments.lintExtension(config.lint)),
     compartments.label.of(compartments.labelExtension(config.label)),
+    compartments.readOnly.of(
+      compartments.readOnlyExtension(config.readOnly === true),
+    ),
     EditorView.updateListener.of((update) => {
       if (update.docChanged) {
         config.onChange(update.state);

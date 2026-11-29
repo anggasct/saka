@@ -52,10 +52,12 @@ export function FileTree({
   projectId,
   tree,
   openPath,
+  chat,
 }: {
   projectId: string;
   tree: Tree;
   openPath: string | undefined;
+  chat?: string | undefined;
 }) {
   const t = useT();
   const [open, setOpen] = useState(
@@ -111,7 +113,11 @@ export function FileTree({
           <Link
             to="/docs/$projectId"
             params={{ projectId }}
-            search={{ path: file.path }}
+            search={
+              chat === undefined
+                ? { path: file.path }
+                : { path: file.path, chat }
+            }
             aria-current={file.path === openPath ? "page" : undefined}
             className="flex min-h-11 items-center truncate rounded px-1 text-sm hover:bg-muted aria-[current=page]:bg-muted aria-[current=page]:font-semibold lg:min-h-8"
           >

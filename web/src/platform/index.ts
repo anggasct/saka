@@ -88,6 +88,7 @@ export type Platform = {
   copyText: (text: string) => Promise<boolean>;
   observeVisible: (element: Element, onVisible: () => void) => () => void;
   onVisible: (listener: () => void) => () => void;
+  onShortcut: (key: string, handler: () => void) => () => void;
   credentials: Credentials;
   connection: Connection;
   viewport: Viewport;

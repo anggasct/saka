@@ -95,6 +95,24 @@ export const webPlatform: Platform = {
       document.removeEventListener("visibilitychange", handle);
     };
   },
+  onShortcut: (key, handler) => {
+    const target = key.toLowerCase();
+    const handle = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === target
+      ) {
+        event.preventDefault();
+        handler();
+      }
+    };
+    window.addEventListener("keydown", handle);
+    return () => {
+      window.removeEventListener("keydown", handle);
+    };
+  },
   observeVisible: (element, onVisible) => {
     if (typeof IntersectionObserver === "undefined") {
       return () => undefined;

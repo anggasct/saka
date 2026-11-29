@@ -2,6 +2,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { setAddedLines } from "./added-lines";
 import { type Chip, setChips } from "./chips";
 import {
   EditorCompartments,
@@ -10,13 +11,17 @@ import {
 } from "./extensions";
 import type { OpenedDocument } from "./lossless";
 
+const EMPTY_LINES: readonly number[] = [];
+
 export type MarkdownEditorProps = {
   document: OpenedDocument;
   label: string;
   preview: boolean;
+  readOnly?: boolean;
   taskLabel: string;
   lint: LintSource | null;
   chips: readonly Chip[];
+  addedLines?: readonly number[];
   onChange: (state: EditorState) => void;
   onSave: () => void;
   onView: (view: EditorView | null) => void;
@@ -48,10 +53,13 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
             lineSeparator: opened.lineSeparator,
             label: current.label,
             preview: current.preview,
+            readOnly: current.readOnly === true,
             taskLabel: current.taskLabel,
             lint: current.lint,
             onSave: () => {
-              latest.current.onSave();
+              if (latest.current.readOnly !== true) {
+                latest.current.onSave();
+              }
             },
             onChange: (state) => {
               latest.current.onChange(state);
@@ -65,7 +73,12 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       // The same text again (after a save, or a refetch) keeps cursor and undo history.
       if (!sameText(existing.state, opened)) {
         existing.setState(create());
-        existing.dispatch({ effects: setChips.of(current.chips) });
+        existing.dispatch({
+          effects: [
+            setChips.of(current.chips),
+            setAddedLines.of(current.addedLines ?? EMPTY_LINES),
+          ],
+        });
         current.onChange(existing.state);
       }
       return;
@@ -75,6 +88,12 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       return;
     }
     const created = new EditorView({ parent, state: create() });
+    created.dispatch({
+      effects: [
+        setChips.of(current.chips),
+        setAddedLines.of(current.addedLines ?? EMPTY_LINES),
+      ],
+    });
     view.current = created;
     current.onView(created);
     current.onChange(created.state);
@@ -89,7 +108,15 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     [],
   );
 
-  const { preview, taskLabel, lint, label, chips } = props;
+  const {
+    preview,
+    readOnly = false,
+    taskLabel,
+    lint,
+    label,
+    chips,
+    addedLines = EMPTY_LINES,
+  } = props;
 
   useEffect(() => {
     view.current?.dispatch({
@@ -114,8 +141,20 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   }, [compartments, label]);
 
   useEffect(() => {
+    view.current?.dispatch({
+      effects: compartments.readOnly.reconfigure(
+        compartments.readOnlyExtension(readOnly),
+      ),
+    });
+  }, [compartments, readOnly]);
+
+  useEffect(() => {
     view.current?.dispatch({ effects: setChips.of(chips) });
   }, [chips]);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: setAddedLines.of(addedLines) });
+  }, [addedLines]);
 
   return <div ref={host} className="docs-editor" />;
 }

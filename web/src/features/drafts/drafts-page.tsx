@@ -166,13 +166,24 @@ export function DraftsPage({
               {drafts.data.map((draft) => (
                 <tr key={draft.id}>
                   <td className="p-3 break-all">
-                    <Link
-                      to="/docs/$projectId/drafts/$draftId"
-                      params={{ projectId, draftId: draft.id }}
-                      className="inline-flex min-h-11 items-center font-mono text-primary underline underline-offset-4"
-                    >
-                      {draft.path}
-                    </Link>
+                    {draft.path === null || draft.path === undefined ? (
+                      <Link
+                        to="/docs/$projectId"
+                        params={{ projectId }}
+                        search={{ chat: draft.id }}
+                        className="inline-flex min-h-11 items-center text-primary underline underline-offset-4"
+                      >
+                        {t("chat.title")}
+                      </Link>
+                    ) : (
+                      <Link
+                        to="/docs/$projectId/drafts/$draftId"
+                        params={{ projectId, draftId: draft.id }}
+                        className="inline-flex min-h-11 items-center font-mono text-primary underline underline-offset-4"
+                      >
+                        {draft.path}
+                      </Link>
+                    )}
                     <Facts draft={draft} />
                   </td>
                   <td className="p-3">

@@ -53,3 +53,24 @@ describe("onVisible", () => {
     state.mockRestore();
   });
 });
+
+describe("onShortcut", () => {
+  it("invokes handler on Ctrl/Meta+key until stopped", () => {
+    const handler = vi.fn();
+    const stop = webPlatform.onShortcut("j", handler);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "j" }));
+    expect(handler).not.toHaveBeenCalled();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "j", ctrlKey: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "J", metaKey: true }),
+    );
+    expect(handler).toHaveBeenCalledTimes(2);
+    stop();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "j", ctrlKey: true }),
+    );
+    expect(handler).toHaveBeenCalledTimes(2);
+  });
+});
