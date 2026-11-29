@@ -14,8 +14,9 @@ use saka_core::vocab::{
     ChangeState, CheckConclusion, CheckKind, CheckStatus, GateOutcome, MergeMethod, ReviewEvent,
 };
 use saka_ports::{
-    ChangeCredential, ChangeOpening, EnqueueOutcome, MergeOutcome, MergeRequest, OpenChangeRequest,
-    RepoRef, ReviewPost, Scm, ScmCapabilities, SignalKind, UpdateOutcome, WebhookTarget,
+    ChangeCredential, ChangeOpening, EnqueueOutcome, InlineComment, MergeOutcome, MergeRequest,
+    OpenChangeRequest, RepoRef, ReviewPost, Scm, ScmCapabilities, SignalKind, UpdateOutcome,
+    WebhookTarget,
 };
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -130,6 +131,21 @@ trait Harness: Sync {
     async fn write_access(&self, login: &str, access: Access);
     async fn branch_missing(&self);
     async fn review_accepted(&self, number: u64, event: ReviewEvent, body: &str);
+    async fn inline_review_accepted(
+        &self,
+        number: u64,
+        event: ReviewEvent,
+        body: &str,
+        comments: &[InlineComment],
+    );
+    async fn inline_review_fallback(
+        &self,
+        number: u64,
+        event: ReviewEvent,
+        body: &str,
+        comments: &[InlineComment],
+        fallback_body: &str,
+    );
     async fn review_refused(&self, number: u64, status: u16);
     async fn comment_accepted(&self, number: u64, body: &str);
     async fn change_body_accepted(&self, number: u64, body: &str);
@@ -190,6 +206,7 @@ impl Harness for GitHubHarness {
             merge_queue: true,
             update_branch: true,
             user_authorship: true,
+            inline_review_comments: true,
             change_head_ref: "refs/pull/{number}/head",
             diagnostics: Some(saka_scm::github::requirements::APP),
         }
@@ -575,6 +592,88 @@ impl Harness for GitHubHarness {
             .await;
     }
 
+    async fn inline_review_accepted(
+        &self,
+        number: u64,
+        event: ReviewEvent,
+        body: &str,
+        comments: &[InlineComment],
+    ) {
+        let wire = match event {
+            ReviewEvent::Approve => "APPROVE",
+            ReviewEvent::RequestChanges => "REQUEST_CHANGES",
+            ReviewEvent::Comment => "COMMENT",
+        };
+        let wire_comments: Vec<Value> = comments
+            .iter()
+            .map(|c| json!({ "path": c.path, "line": c.line, "side": "RIGHT", "body": c.body }))
+            .collect();
+        Mock::given(method("POST"))
+            .and(path(format!("/repos/acme/app/pulls/{number}/reviews").as_str()))
+            .and(body_json(json!({
+                "commit_id": HEAD,
+                "body": body,
+                "event": wire,
+                "comments": wire_comments,
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 2,
+                "html_url": format!("https://github.example/acme/app/pull/{number}#pullrequestreview-2"),
+            })))
+            .expect(1)
+            .mount(&self.w.server)
+            .await;
+    }
+
+    async fn inline_review_fallback(
+        &self,
+        number: u64,
+        event: ReviewEvent,
+        body: &str,
+        comments: &[InlineComment],
+        fallback_body: &str,
+    ) {
+        let wire = match event {
+            ReviewEvent::Approve => "APPROVE",
+            ReviewEvent::RequestChanges => "REQUEST_CHANGES",
+            ReviewEvent::Comment => "COMMENT",
+        };
+        let wire_comments: Vec<Value> = comments
+            .iter()
+            .map(|c| json!({ "path": c.path, "line": c.line, "side": "RIGHT", "body": c.body }))
+            .collect();
+        Mock::given(method("POST"))
+            .and(path(
+                format!("/repos/acme/app/pulls/{number}/reviews").as_str(),
+            ))
+            .and(body_json(json!({
+                "commit_id": HEAD,
+                "body": body,
+                "event": wire,
+                "comments": wire_comments,
+            })))
+            .respond_with(ResponseTemplate::new(422).set_body_json(json!({
+                "message": "Unprocessable Entity",
+            })))
+            .expect(1)
+            .mount(&self.w.server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/repos/acme/app/pulls/{number}/reviews").as_str()))
+            .and(body_json(json!({
+                "commit_id": HEAD,
+                "body": fallback_body,
+                "event": wire,
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 3,
+                "html_url": format!("https://github.example/acme/app/pull/{number}#pullrequestreview-3"),
+            })))
+            .expect(1)
+            .mount(&self.w.server)
+            .await;
+    }
+
     async fn review_refused(&self, number: u64, status: u16) {
         Mock::given(method("POST"))
             .and(path(
@@ -756,6 +855,7 @@ impl Harness for GitLabHarness {
             merge_queue: true,
             update_branch: false,
             user_authorship: false,
+            inline_review_comments: true,
             change_head_ref: "refs/merge-requests/{number}/head",
             diagnostics: Some(saka_scm::gitlab::GITLAB_DIAGNOSTICS),
         }
@@ -1103,6 +1203,96 @@ impl Harness for GitLabHarness {
             }
             ReviewEvent::Comment => {}
         }
+    }
+
+    async fn inline_review_accepted(
+        &self,
+        number: u64,
+        event: ReviewEvent,
+        body: &str,
+        comments: &[InlineComment],
+    ) {
+        let base = format!("/projects/acme%2Fapp/merge_requests/{number}");
+        let base_sha = "1111111111111111111111111111111111111111";
+        let start_sha = "2222222222222222222222222222222222222222";
+        Mock::given(method("GET"))
+            .and(path(base.as_str()))
+            .and(header("private-token", TOKEN))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "iid": number,
+                "state": "opened",
+                "sha": HEAD,
+                "diff_refs": {
+                    "base_sha": base_sha,
+                    "start_sha": start_sha,
+                    "head_sha": HEAD,
+                },
+            })))
+            .expect(1)
+            .mount(&self.w.server)
+            .await;
+        for c in comments {
+            let mut position = json!({
+                "base_sha": base_sha,
+                "start_sha": start_sha,
+                "head_sha": HEAD,
+                "position_type": "text",
+                "new_path": c.path,
+                "new_line": c.line,
+            });
+            if let Some(old_line) = c.old_line {
+                position["old_path"] = json!(c.path);
+                position["old_line"] = json!(old_line);
+            }
+            Mock::given(method("POST"))
+                .and(path(format!("{base}/discussions").as_str()))
+                .and(header("private-token", TOKEN))
+                .and(body_json(json!({ "body": c.body, "position": position })))
+                .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "d1" })))
+                .expect(1)
+                .mount(&self.w.server)
+                .await;
+        }
+        self.review_accepted(number, event, body).await;
+    }
+
+    async fn inline_review_fallback(
+        &self,
+        number: u64,
+        event: ReviewEvent,
+        _body: &str,
+        comments: &[InlineComment],
+        fallback_body: &str,
+    ) {
+        let base = format!("/projects/acme%2Fapp/merge_requests/{number}");
+        let base_sha = "1111111111111111111111111111111111111111";
+        let start_sha = "2222222222222222222222222222222222222222";
+        Mock::given(method("GET"))
+            .and(path(base.as_str()))
+            .and(header("private-token", TOKEN))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "iid": number,
+                "state": "opened",
+                "sha": HEAD,
+                "diff_refs": {
+                    "base_sha": base_sha,
+                    "start_sha": start_sha,
+                    "head_sha": HEAD,
+                },
+            })))
+            .expect(1)
+            .mount(&self.w.server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{base}/discussions").as_str()))
+            .and(header("private-token", TOKEN))
+            .respond_with(
+                ResponseTemplate::new(400).set_body_json(json!({ "message": "line_code invalid" })),
+            )
+            .expect(comments.len() as u64)
+            .mount(&self.w.server)
+            .await;
+        self.review_accepted(number, event, fallback_body).await;
     }
 
     async fn review_refused(&self, number: u64, status: u16) {
@@ -1569,6 +1759,8 @@ async fn a_review_is_posted_at_the_head(h: &dyn Harness) {
             head_sha: HEAD.into(),
             event,
             body,
+            comments: Vec::new(),
+            fallback_body: None,
         };
         h.scm().post_review(&post).await.unwrap();
     }
@@ -1578,9 +1770,93 @@ async fn a_review_is_posted_at_the_head(h: &dyn Harness) {
         head_sha: "HEAD".into(),
         event: ReviewEvent::Comment,
         body: "x".into(),
+        comments: Vec::new(),
+        fallback_body: None,
     };
     let refused = h.scm().post_review(&bad).await.unwrap_err();
     assert_eq!(refused.code, "git_argument_invalid");
+}
+
+async fn an_inline_review_attaches_comments_to_diff_lines(h: &dyn Harness) {
+    if !h.declared().inline_review_comments {
+        return;
+    }
+    let comments = vec![
+        InlineComment {
+            path: "src/lib.rs".into(),
+            line: 12,
+            old_line: None,
+            body: "**major** - missing backoff".into(),
+        },
+        InlineComment {
+            path: "src/lib.rs".into(),
+            line: 15,
+            old_line: Some(14),
+            body: "**minor** - clarify error".into(),
+        },
+    ];
+    let body = "Summary with inline notes";
+    h.inline_review_accepted(20, ReviewEvent::RequestChanges, body, &comments)
+        .await;
+    let post = ReviewPost {
+        repo: h.repo(),
+        number: 20,
+        head_sha: HEAD.into(),
+        event: ReviewEvent::RequestChanges,
+        body: body.into(),
+        comments,
+        fallback_body: Some("Full fallback body".into()),
+    };
+    h.scm().post_review(&post).await.unwrap();
+
+    let invalid_inline = ReviewPost {
+        repo: h.repo(),
+        number: 20,
+        head_sha: HEAD.into(),
+        event: ReviewEvent::Comment,
+        body: "ok".into(),
+        comments: vec![InlineComment {
+            path: "../escape.rs".into(),
+            line: 1,
+            old_line: None,
+            body: "bad".into(),
+        }],
+        fallback_body: None,
+    };
+    let err = h.scm().post_review(&invalid_inline).await.unwrap_err();
+    assert_eq!(err.code, "git_argument_invalid");
+}
+
+async fn an_inline_review_falls_back_cleanly_without_dropping_findings(h: &dyn Harness) {
+    if !h.declared().inline_review_comments {
+        return;
+    }
+    let comments = vec![InlineComment {
+        path: "src/lib.rs".into(),
+        line: 42,
+        old_line: None,
+        body: "**blocker** - data loss".into(),
+    }];
+    let body = "Short summary";
+    let fallback_body = "Complete summary with **blocker** - data loss";
+    h.inline_review_fallback(
+        21,
+        ReviewEvent::RequestChanges,
+        body,
+        &comments,
+        fallback_body,
+    )
+    .await;
+    let post = ReviewPost {
+        repo: h.repo(),
+        number: 21,
+        head_sha: HEAD.into(),
+        event: ReviewEvent::RequestChanges,
+        body: body.into(),
+        comments,
+        fallback_body: Some(fallback_body.into()),
+    };
+    h.scm().post_review(&post).await.unwrap();
 }
 
 async fn a_comment_is_posted_on_the_change(h: &dyn Harness) {
@@ -1654,6 +1930,8 @@ async fn a_refused_review_is_permanent(h: &dyn Harness) {
             head_sha: HEAD.into(),
             event: ReviewEvent::Approve,
             body: "no".into(),
+            comments: Vec::new(),
+            fallback_body: None,
         };
         let err = h.scm().post_review(&post).await.unwrap_err();
         assert_eq!(err.code, "review_refused", "status {status}");
@@ -1961,6 +2239,8 @@ conformance!(github_conformance, GitHubHarness:
     signals_carry_their_actor,
     write_access_is_checked,
     a_review_is_posted_at_the_head,
+    an_inline_review_attaches_comments_to_diff_lines,
+    an_inline_review_falls_back_cleanly_without_dropping_findings,
     a_refused_review_is_permanent,
     a_comment_is_posted_on_the_change,
     the_body_of_a_change_is_replaced,
@@ -2000,6 +2280,8 @@ conformance!(gitlab_conformance, GitLabHarness:
     signals_carry_their_actor,
     write_access_is_checked,
     a_review_is_posted_at_the_head,
+    an_inline_review_attaches_comments_to_diff_lines,
+    an_inline_review_falls_back_cleanly_without_dropping_findings,
     a_refused_review_is_permanent,
     a_comment_is_posted_on_the_change,
     the_body_of_a_change_is_replaced,

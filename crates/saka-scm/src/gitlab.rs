@@ -16,11 +16,11 @@ use saka_core::time::Timestamp;
 use saka_core::vocab::{ChangeState, CheckKind, MergeMethod, ReviewEvent};
 use saka_ports::{
     ChangeCredential, ChangeOpening, ChangeSignal, ChangeSnapshot, ChangeSummary, DeviceCode,
-    DevicePoll, EnqueueOutcome, IdentityLookup, MergeOutcome, MergeRequest, OpenChangeRequest,
-    OpenedChange, PortError, PortResult, PostedReview, PushOutcome, PushRequest, RepoAccess,
-    RepoInfo, RepoRef, Repos, RerunOutcome, ReviewPost, Scm, ScmCapabilities, StatusReport,
-    StatusState, TokenRefresh, UpdateOutcome, WebhookDelivery, WebhookSignature,
-    check_comment_body, check_sha,
+    DevicePoll, EnqueueOutcome, IdentityLookup, InlineComment, MergeOutcome, MergeRequest,
+    OpenChangeRequest, OpenedChange, PortError, PortResult, PostedReview, PushOutcome, PushRequest,
+    RepoAccess, RepoInfo, RepoRef, Repos, RerunOutcome, ReviewPost, Scm, ScmCapabilities,
+    StatusReport, StatusState, TokenRefresh, UpdateOutcome, WebhookDelivery, WebhookSignature,
+    append_inline_fallback, check_comment_body, check_sha,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -42,6 +42,7 @@ pub const CAPABILITIES: ScmCapabilities = ScmCapabilities {
     merge_queue: true,
     update_branch: false,
     user_authorship: false,
+    inline_review_comments: true,
     change_head_ref: "refs/merge-requests/{number}/head",
     diagnostics: Some(GITLAB_DIAGNOSTICS),
 };
@@ -121,6 +122,98 @@ impl GitLab {
     ) -> PortResult<Reply> {
         let url = self.client.project_url(full_name, tail)?;
         self.client.call(full_name, method, url, body).await
+    }
+
+    async fn post_inline_discussions(&self, post: &ReviewPost) -> PortResult<String> {
+        if post.comments.is_empty() {
+            return Ok(post.body.clone());
+        }
+        let full_name = &post.repo.full_name;
+        let number = post.number.to_string();
+        let refused = |reply: &Reply| {
+            PortError::permanent("review_refused", json!({ "status": reply.status.as_u16() }))
+        };
+        let mr = self
+            .project_call(full_name, Method::GET, &["merge_requests", &number], None)
+            .await?;
+        match mr.status {
+            s if s.is_success() => {}
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::UNAUTHORIZED => {
+                return Err(refused(&mr));
+            }
+            _ => return Err(self.client.unexpected("post_review", &mr)),
+        }
+        let diff_refs = match (
+            text(&mr.body["diff_refs"]["base_sha"]),
+            text(&mr.body["diff_refs"]["start_sha"]),
+            text(&mr.body["diff_refs"]["head_sha"]),
+        ) {
+            (Some(base), Some(start), Some(head)) if head.eq_ignore_ascii_case(&post.head_sha) => {
+                Some((base, start, head))
+            }
+            _ => None,
+        };
+        let Some((base_sha, start_sha, head_sha)) = diff_refs else {
+            tracing::warn!(
+                repo = %full_name,
+                number = post.number,
+                inline_count = post.comments.len(),
+                "review.inline_fallback"
+            );
+            return Ok(post.fallback_body_or_combined());
+        };
+        let mut skipped: Vec<&InlineComment> = Vec::new();
+        for comment in &post.comments {
+            let mut position = json!({
+                "base_sha": base_sha,
+                "start_sha": start_sha,
+                "head_sha": head_sha,
+                "position_type": "text",
+                "new_path": comment.path,
+                "new_line": comment.line,
+            });
+            if let Some(old_line) = comment.old_line {
+                position["old_path"] = json!(comment.path);
+                position["old_line"] = json!(old_line);
+            }
+            let payload = json!({
+                "body": comment.body,
+                "position": position,
+            });
+            let reply = self
+                .project_call(
+                    full_name,
+                    Method::POST,
+                    &["merge_requests", &number, "discussions"],
+                    Some(&payload),
+                )
+                .await?;
+            match reply.status {
+                s if s.is_success() => {}
+                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+                    tracing::warn!(
+                        repo = %full_name,
+                        number = post.number,
+                        path = %comment.path,
+                        line = comment.line,
+                        status = reply.status.as_u16(),
+                        "review.inline_skipped"
+                    );
+                    skipped.push(comment);
+                }
+                StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::UNAUTHORIZED => {
+                    return Err(refused(&reply));
+                }
+                _ => return Err(self.client.unexpected("post_review", &reply)),
+            }
+        }
+        if skipped.is_empty() {
+            Ok(post.body.clone())
+        } else if skipped.len() == post.comments.len() {
+            Ok(post.fallback_body_or_combined())
+        } else {
+            Ok(append_inline_fallback(&post.body, &skipped))
+        }
     }
 
     async fn merge_request(&self, full_name: &str, number: u64) -> PortResult<Reply> {
@@ -690,12 +783,13 @@ impl Scm for GitLab {
         let refused = |reply: &Reply| {
             PortError::permanent("review_refused", json!({ "status": reply.status.as_u16() }))
         };
+        let note_body = self.post_inline_discussions(post).await?;
         let note = self
             .project_call(
                 full_name,
                 Method::POST,
                 &["merge_requests", &number, "notes"],
-                Some(&json!({ "body": post.body })),
+                Some(&json!({ "body": note_body })),
             )
             .await?;
         match note.status {

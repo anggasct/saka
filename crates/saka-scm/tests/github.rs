@@ -8,7 +8,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use saka_core::time::Timestamp;
-use saka_ports::{GitAccess, PortError, Scm, UpdateOutcome};
+use saka_core::vocab::ReviewEvent;
+use saka_ports::{GitAccess, InlineComment, PortError, ReviewPost, Scm, UpdateOutcome};
 use serde_json::json;
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -387,4 +388,100 @@ async fn a_run_that_cannot_be_rerun_is_reported_and_the_other_runs_still_are() {
     let outcome = w.gh.rerun_failed_checks(&w.repo, HEAD).await.unwrap();
     assert_eq!(outcome.rerun, ["unit"]);
     assert_eq!(outcome.unsupported, ["lint"]);
+}
+
+#[tokio::test]
+async fn an_inline_review_retries_once_without_comments_on_422_and_refuses_if_retry_fails() {
+    let w = World::new().await;
+    w.mount_tokens().await;
+    let comment = InlineComment {
+        path: "src/poller.rs".into(),
+        line: 42,
+        old_line: Some(40),
+        body: "**major** - hot loop".into(),
+    };
+    let wire_with_comments = json!({
+        "commit_id": HEAD,
+        "body": "Summary body",
+        "event": "REQUEST_CHANGES",
+        "comments": [{
+            "path": "src/poller.rs",
+            "line": 42,
+            "side": "RIGHT",
+            "body": "**major** - hot loop",
+        }],
+    });
+    Mock::given(method("POST"))
+        .and(path("/repos/acme/app/pulls/10/reviews"))
+        .and(body_json(&wire_with_comments))
+        .respond_with(
+            ResponseTemplate::new(422).set_body_json(json!({ "message": "Line not in diff" })),
+        )
+        .expect(1)
+        .mount(&w.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/acme/app/pulls/10/reviews"))
+        .and(body_json(json!({
+            "commit_id": HEAD,
+            "body": "Full fallback body with all findings",
+            "event": "REQUEST_CHANGES",
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 11,
+            "html_url": "https://github.example/acme/app/pull/10#pullrequestreview-11",
+        })))
+        .expect(1)
+        .mount(&w.server)
+        .await;
+
+    let post = ReviewPost {
+        repo: w.repo.clone(),
+        number: 10,
+        head_sha: HEAD.into(),
+        event: ReviewEvent::RequestChanges,
+        body: "Summary body".into(),
+        comments: vec![comment.clone()],
+        fallback_body: Some("Full fallback body with all findings".into()),
+    };
+    let posted = w.gh.post_review(&post).await.unwrap();
+    assert_eq!(
+        posted.url.as_deref(),
+        Some("https://github.example/acme/app/pull/10#pullrequestreview-11")
+    );
+
+    Mock::given(method("POST"))
+        .and(path("/repos/acme/app/pulls/11/reviews"))
+        .respond_with(
+            ResponseTemplate::new(422).set_body_json(json!({ "message": "Validation Failed" })),
+        )
+        .expect(2)
+        .mount(&w.server)
+        .await;
+    let failing = ReviewPost {
+        number: 11,
+        ..post.clone()
+    };
+    let err = w.gh.post_review(&failing).await.unwrap_err();
+    assert_eq!(err.code, "review_refused");
+    assert!(!err.retryable);
+    assert_eq!(err.params["status"], 422);
+
+    Mock::given(method("POST"))
+        .and(path("/repos/acme/app/pulls/12/reviews"))
+        .respond_with(
+            ResponseTemplate::new(422).set_body_json(json!({ "message": "Validation Failed" })),
+        )
+        .expect(1)
+        .mount(&w.server)
+        .await;
+    let no_inline = ReviewPost {
+        number: 12,
+        comments: Vec::new(),
+        fallback_body: None,
+        ..post
+    };
+    let err = w.gh.post_review(&no_inline).await.unwrap_err();
+    assert_eq!(err.code, "review_refused");
+    assert_eq!(err.params["status"], 422);
 }

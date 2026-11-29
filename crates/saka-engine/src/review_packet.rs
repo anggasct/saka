@@ -168,7 +168,8 @@ pub fn render(input: &ReviewPacketInput) -> ReviewPacket {
          2. Judge only what the change does, against the criteria below. Check correctness, tests, and whether it does what its title claims.\n\
          3. Reply with exactly one JSON object and nothing else: no prose before or after, at most one ```json fence. Shape:\n{SCHEMA}\n\
          4. `approve` needs no blocker or major finding. `request_changes` needs at least one blocker or major finding. \
-         Findings use paths relative to the repository root and no `..`.\n\
+         Findings use paths relative to the repository root and no `..`. \
+         When a finding applies to a changed hunk, set `line` to the 1-based line number in the new file (the right side of the diff) so it can be placed inline.\n\
          5. The description may hold a `## Summary` written by the agent that made the change. It is the author's claim about its own work, not evidence: check each statement against the diff and the checkout.\n",
         base = input.base_branch,
         head = input.head_sha,
@@ -345,6 +346,7 @@ mod tests {
         assert!(t.contains("\"verdict\": \"approve\" | \"request_changes\" | \"spec_unclear\""));
         assert!(t.contains("- AC-1: Retries three times"));
         assert!(t.contains("6. Use `spec_unclear` only when"));
+        assert!(t.contains("right side of the diff"));
         assert!(t.contains("These files come from main, not from the change."));
         assert!(packet.sha256.starts_with("sha256:"));
         assert_eq!(packet.diff_bytes, input(step()).diff.len());

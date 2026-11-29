@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use async_trait::async_trait;
 use saka_core::diagnostics::{
     CredentialStatus, RepoGrant, RepoHooks, ScmDiagnostics, WebhookStatus,
@@ -132,6 +134,16 @@ pub struct ChangeSignal {
 }
 
 pub const MAX_REVIEW_BODY_CHARS: usize = saka_core::review::MAX_REVIEW_BODY_CHARS;
+pub const MAX_INLINE_COMMENTS: usize = saka_core::review::MAX_INLINE_COMMENTS;
+pub const MAX_INLINE_COMMENT_CHARS: usize = saka_core::review::MAX_INLINE_COMMENT_CHARS;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineComment {
+    pub path: String,
+    pub line: u32,
+    pub old_line: Option<u32>,
+    pub body: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewPost {
@@ -140,6 +152,8 @@ pub struct ReviewPost {
     pub head_sha: String,
     pub event: ReviewEvent,
     pub body: String,
+    pub comments: Vec<InlineComment>,
+    pub fallback_body: Option<String>,
 }
 
 fn invalid_argument(field: &str) -> PortError {
@@ -165,10 +179,61 @@ pub fn check_comment_body(body: &str) -> PortResult<()> {
     }
 }
 
+#[must_use]
+pub fn append_inline_fallback(base: &str, comments: &[&InlineComment]) -> String {
+    if comments.is_empty() {
+        return base.to_string();
+    }
+    let mut out = base.trim_end_matches('\n').to_string();
+    out.push_str("\n\n**Inline findings**\n\n");
+    for c in comments {
+        let _ = writeln!(
+            out,
+            "- `{}:{}` - {}",
+            saka_core::review::neutralise_mentions(&c.path),
+            c.line,
+            c.body
+        );
+    }
+    saka_core::review::cap_review_body(out)
+}
+
 impl ReviewPost {
     pub fn check(&self) -> PortResult<()> {
         check_sha(&self.head_sha, "head_sha")?;
-        check_comment_body(&self.body)
+        check_comment_body(&self.body)?;
+        if let Some(fallback) = &self.fallback_body {
+            check_comment_body(fallback)?;
+        }
+        if self.comments.len() > MAX_INLINE_COMMENTS {
+            return Err(invalid_argument("comments"));
+        }
+        for comment in &self.comments {
+            if !saka_core::review::path_ok(&comment.path) {
+                return Err(invalid_argument("comments.path"));
+            }
+            if comment.line < 1 {
+                return Err(invalid_argument("comments.line"));
+            }
+            if comment.old_line.is_some_and(|l| l < 1) {
+                return Err(invalid_argument("comments.old_line"));
+            }
+            if comment.body.trim().is_empty()
+                || comment.body.chars().count() > MAX_INLINE_COMMENT_CHARS
+            {
+                return Err(invalid_argument("comments.body"));
+            }
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn fallback_body_or_combined(&self) -> String {
+        if let Some(fallback) = &self.fallback_body {
+            return fallback.clone();
+        }
+        let refs: Vec<&InlineComment> = self.comments.iter().collect();
+        append_inline_fallback(&self.body, &refs)
     }
 }
 
@@ -461,6 +526,7 @@ pub struct ScmCapabilities {
     pub merge_queue: bool,
     pub update_branch: bool,
     pub user_authorship: bool,
+    pub inline_review_comments: bool,
     pub change_head_ref: &'static str,
     pub diagnostics: Option<ScmDiagnostics>,
 }
@@ -480,4 +546,109 @@ pub struct WebhookDelivery {
     pub action: Option<String>,
     pub repo_full_name: Option<String>,
     pub targets: Vec<WebhookTarget>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn post_with(comments: Vec<InlineComment>) -> ReviewPost {
+        ReviewPost {
+            repo: RepoRef {
+                repo_id: RepoId(uuid::Uuid::nil()),
+                integration_id: "github".into(),
+                full_name: "acme/app".into(),
+                url: "https://github.example/acme/app".into(),
+            },
+            number: 1,
+            head_sha: "a".repeat(40),
+            event: ReviewEvent::Comment,
+            body: "summary".into(),
+            comments,
+            fallback_body: None,
+        }
+    }
+
+    fn comment(path: &str, line: u32, old_line: Option<u32>, body: &str) -> InlineComment {
+        InlineComment {
+            path: path.into(),
+            line,
+            old_line,
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn review_post_check_enforces_inline_comment_invariants() {
+        assert!(
+            post_with(vec![comment("src/a.rs", 1, None, "fix")])
+                .check()
+                .is_ok()
+        );
+        assert!(
+            post_with(vec![comment("src/a.rs", 2, Some(2), "ctx")])
+                .check()
+                .is_ok()
+        );
+        assert_eq!(
+            post_with(vec![comment("src/a.rs", 0, None, "fix")])
+                .check()
+                .unwrap_err()
+                .params["field"],
+            "comments.line"
+        );
+        assert_eq!(
+            post_with(vec![comment("src/a.rs", 1, Some(0), "fix")])
+                .check()
+                .unwrap_err()
+                .params["field"],
+            "comments.old_line"
+        );
+        for bad_path in ["", "/abs.rs", "../up.rs", "a\\b.rs"] {
+            assert_eq!(
+                post_with(vec![comment(bad_path, 1, None, "fix")])
+                    .check()
+                    .unwrap_err()
+                    .params["field"],
+                "comments.path"
+            );
+        }
+        assert_eq!(
+            post_with(vec![comment("src/a.rs", 1, None, "   ")])
+                .check()
+                .unwrap_err()
+                .params["field"],
+            "comments.body"
+        );
+        assert_eq!(
+            post_with(vec![comment(
+                "src/a.rs",
+                1,
+                None,
+                &"x".repeat(MAX_INLINE_COMMENT_CHARS + 1)
+            )])
+            .check()
+            .unwrap_err()
+            .params["field"],
+            "comments.body"
+        );
+        let too_many: Vec<InlineComment> = (0..=MAX_INLINE_COMMENTS)
+            .map(|i| comment("src/a.rs", i as u32 + 1, None, "x"))
+            .collect();
+        assert_eq!(
+            post_with(too_many).check().unwrap_err().params["field"],
+            "comments"
+        );
+    }
+
+    #[test]
+    fn fallback_body_uses_explicit_fallback_or_combines_inline_comments() {
+        let mut p = post_with(vec![comment("src/a.rs", 7, None, "issue")]);
+        let combined = p.fallback_body_or_combined();
+        assert!(combined.contains("summary"));
+        assert!(combined.contains("`src/a.rs:7` - issue"));
+
+        p.fallback_body = Some("full fallback".into());
+        assert_eq!(p.fallback_body_or_combined(), "full fallback");
+    }
 }
