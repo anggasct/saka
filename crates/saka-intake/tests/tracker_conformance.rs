@@ -625,7 +625,9 @@ async fn redirects_are_not_followed_to_protect_api_key(h: &PlaneHarness) {
     assert_eq!(err.params["status"], 302);
 }
 
-async fn over_cap_listing_preserves_cursor_when_state_filter_drops_all_items(h: &PlaneHarness) {
+#[tokio::test]
+async fn over_cap_listing_preserves_cursor_when_state_filter_drops_all_items() {
+    let h = PlaneHarness::new().await;
     let items: Vec<ListedItem> = (1..=101u64)
         .map(|n| {
             let mut item = ListedItem::numbered(n, T1 + n as i64);
@@ -661,5 +663,4 @@ saka_testkit::tracker_conformance_suite!(
     attach_link_deduplicates_existing_url,
     webhook_rejects_missing_delivery_header_and_bad_signature_before_json_parse,
     redirects_are_not_followed_to_protect_api_key,
-    over_cap_listing_preserves_cursor_when_state_filter_drops_all_items,
 );
