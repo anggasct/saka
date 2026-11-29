@@ -631,6 +631,36 @@ enum SpecCmd {
         wait: bool,
     },
     #[command(
+        about = "Starts a conversation with the architect without a target spec; prints the draft id",
+        after_help = "With --wait the command returns when the architect waits for your reply (0), or the conversation fails (1, 3 on lint) or is cancelled (4). Reply with `saka draft message`, then `saka draft commit`, `saka draft close`, or `saka draft discard`."
+    )]
+    Chat {
+        #[arg(help = "Project id or name")]
+        project: String,
+        #[arg(
+            help = "The opening message for the architect",
+            long,
+            required_unless_present = "message_file",
+            conflicts_with = "message_file"
+        )]
+        message: Option<String>,
+        #[arg(help = "Read the opening message from this file", long)]
+        message_file: Option<PathBuf>,
+        #[arg(
+            help = "A markdown doc in the workspace repo the architect reads first (repeatable, up to 16)",
+            long = "context"
+        )]
+        context: Vec<String>,
+        #[arg(
+            help = "Language of the architect's responses: en or id (default en)",
+            long,
+            value_parser = ["en", "id"]
+        )]
+        locale: Option<String>,
+        #[arg(help = "Wait until the architect waits for your reply", long)]
+        wait: bool,
+    },
+    #[command(
         about = "Writes a small spec from a few fields, commits it to the base branch and starts its task",
         after_help = "Prints the spec, its path, the commit and the task key. Exit codes: 0 done, 1 refused or failed lint (the issues are printed), 2 bad arguments, 4 the file or slug exists or the spec could not be approved."
     )]
@@ -868,13 +898,23 @@ enum DraftCmd {
         reason: String,
     },
     #[command(about = "Replies to the architect of a conversation that waits for you")]
-    Message { id: String, text: String },
-    #[command(about = "Commits the files of a conversation in one commit and registers the spec")]
+    Message {
+        id: String,
+        text: String,
+        #[arg(
+            help = "A markdown doc in the workspace repo to point the architect at (repeatable, up to 8)",
+            long = "attach"
+        )]
+        attach: Vec<String>,
+    },
+    #[command(about = "Commits the files of a conversation in one commit and registers any specs")]
     Commit {
         id: String,
         #[arg(help = "The commit message (1 to 200 characters)", long)]
         message: Option<String>,
     },
+    #[command(about = "Closes a conversation that made no file changes")]
+    Close { id: String },
     #[command(about = "Discards a conversation that waits for you")]
     Discard {
         id: String,
@@ -888,6 +928,15 @@ enum DraftCmd {
         id: String,
         #[arg(help = "Print the diff of every file", long)]
         diff: bool,
+    },
+    #[command(about = "Prints the markdown file written by a draft or conversation")]
+    Content {
+        id: String,
+        #[arg(
+            help = "Markdown path inside the project folder to read from the live checkout (required for a chat)",
+            long
+        )]
+        path: Option<String>,
     },
     #[command(about = "Starts a new attempt of a failed draft")]
     Retry {
@@ -1300,12 +1349,12 @@ fn run(cli: Cli) -> Result<ExitCode, ExitCode> {
             let client = connect(server(cli.server)?, cli.json, cli.token_file.as_deref())?;
             let new = cli::NewDraft {
                 project: &project,
-                path: &path,
+                path: Some(&path),
                 idea: &idea,
                 context: &context,
                 locale: locale.as_deref(),
                 session: false,
-                revise: false,
+                target_kind: "new",
                 wait,
             };
             current_thread()?.block_on(client.spec_draft(&new))
@@ -1328,12 +1377,38 @@ fn run(cli: Cli) -> Result<ExitCode, ExitCode> {
             let client = connect(server(cli.server)?, cli.json, cli.token_file.as_deref())?;
             let new = cli::NewDraft {
                 project: &project,
-                path: &path,
+                path: Some(&path),
                 idea: &idea,
                 context: &context,
                 locale: locale.as_deref(),
                 session: true,
-                revise,
+                target_kind: if revise { "revise" } else { "new" },
+                wait,
+            };
+            current_thread()?.block_on(client.spec_draft(&new))
+        }
+        Command::Spec(SpecCmd::Chat {
+            project,
+            message,
+            message_file,
+            context,
+            locale,
+            wait,
+        }) => {
+            let idea = match (message, message_file) {
+                (Some(text), _) => text,
+                (None, Some(file)) => cli::read_message(&file)?,
+                (None, None) => String::new(),
+            };
+            let client = connect(server(cli.server)?, cli.json, cli.token_file.as_deref())?;
+            let new = cli::NewDraft {
+                project: &project,
+                path: None,
+                idea: &idea,
+                context: &context,
+                locale: locale.as_deref(),
+                session: true,
+                target_kind: "none",
                 wait,
             };
             current_thread()?.block_on(client.spec_draft(&new))
@@ -1377,10 +1452,13 @@ fn run(cli: Cli) -> Result<ExitCode, ExitCode> {
                             .draft_session(&id, "stop", &serde_json::json!({ "reason": reason }))
                             .await
                     }
-                    DraftCmd::Message { id, text } => {
-                        client
-                            .draft_operator(&id, "message", &serde_json::json!({ "text": text }))
-                            .await
+                    DraftCmd::Message { id, text, attach } => {
+                        let body = if attach.is_empty() {
+                            serde_json::json!({ "text": text })
+                        } else {
+                            serde_json::json!({ "text": text, "attachments": attach })
+                        };
+                        client.draft_operator(&id, "message", &body).await
                     }
                     DraftCmd::Commit { id, message } => {
                         client
@@ -1391,6 +1469,7 @@ fn run(cli: Cli) -> Result<ExitCode, ExitCode> {
                             )
                             .await
                     }
+                    DraftCmd::Close { id } => client.draft_close(&id).await,
                     DraftCmd::Discard { id, reason } => {
                         client
                             .draft_operator(
@@ -1401,6 +1480,9 @@ fn run(cli: Cli) -> Result<ExitCode, ExitCode> {
                             .await
                     }
                     DraftCmd::Changes { id, diff } => client.draft_changes(&id, diff).await,
+                    DraftCmd::Content { id, path } => {
+                        client.draft_content(&id, path.as_deref()).await
+                    }
                     DraftCmd::Retry { id, reason, note } => {
                         client
                             .draft_action(

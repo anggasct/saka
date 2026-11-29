@@ -14,12 +14,12 @@ const DRAFT_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub struct NewDraft<'a> {
     pub project: &'a str,
-    pub path: &'a str,
+    pub path: Option<&'a str>,
     pub idea: &'a str,
     pub context: &'a [String],
     pub locale: Option<&'a str>,
     pub session: bool,
-    pub revise: bool,
+    pub target_kind: &'a str,
     pub wait: bool,
 }
 
@@ -81,8 +81,11 @@ fn issue_line(issue: &Value) -> String {
     } else {
         ""
     };
+    let path = issue["path"]
+        .as_str()
+        .map_or_else(String::new, |p| format!("{p}: "));
     format!(
-        "{prefix}line {}: {} {}",
+        "{prefix}{path}line {}: {} {}",
         issue["line"],
         text(&issue["code"]),
         issue["params"]
@@ -148,9 +151,17 @@ pub fn read_secret(name: &str, multiline: bool) -> Result<SecretText, ExitCode> 
 }
 
 pub fn read_idea(file: &std::path::Path) -> Result<String, ExitCode> {
+    read_text_file(file, "idea_file_unreadable")
+}
+
+pub fn read_message(file: &std::path::Path) -> Result<String, ExitCode> {
+    read_text_file(file, "message_file_unreadable")
+}
+
+fn read_text_file(file: &std::path::Path, code: &str) -> Result<String, ExitCode> {
     std::fs::read_to_string(file).map_err(|e| {
         err(&format!(
-            "error: idea_file_unreadable {}",
+            "error: {code} {}",
             json!({ "path": file.display().to_string(), "reason": e.to_string() })
         ));
         ExitCode::FAILURE
@@ -1577,14 +1588,16 @@ impl Client {
             Ok(id) => id,
             Err(code) => return code,
         };
-        let body = json!({
+        let mut body = json!({
             "idea": new.idea,
-            "path": new.path,
             "context_paths": new.context,
             "locale": new.locale,
             "mode": if new.session { "session" } else { "draft" },
-            "target_kind": if new.revise { "revise" } else { "new" },
+            "target_kind": new.target_kind,
         });
+        if let Some(path) = new.path {
+            body["path"] = Value::String(path.to_string());
+        }
         let created = match self
             .post(&format!("/api/v1/projects/{id}/spec-drafts"), &body, None)
             .await
@@ -1629,11 +1642,16 @@ impl Client {
         match text(&draft["state"]).as_str() {
             "succeeded" => {
                 if !self.json {
-                    out(&format!(
-                        "succeeded spec {} commit {}",
-                        text(&draft["spec_id"]),
-                        text(&draft["commit"])
-                    ));
+                    if let Some(spec) = draft["spec_id"].as_str() {
+                        out(&format!(
+                            "succeeded spec {spec} commit {}",
+                            text(&draft["commit"])
+                        ));
+                    } else if let Some(commit) = draft["commit"].as_str() {
+                        out(&format!("succeeded commit {commit}"));
+                    } else {
+                        out("succeeded closed");
+                    }
                 }
                 ExitCode::SUCCESS
             }
@@ -1814,11 +1832,43 @@ impl Client {
         }
     }
 
+    pub async fn draft_close(&self, id: &str) -> ExitCode {
+        match self
+            .keyed(
+                reqwest::Method::POST,
+                &format!("/api/v1/spec-drafts/{id}/close"),
+                None,
+            )
+            .await
+        {
+            Ok(a) => self.finish(&a, |b| format!("{} {}", text(&b["id"]), text(&b["state"]))),
+            Err(code) => code,
+        }
+    }
+
     pub async fn draft_changes(&self, id: &str, diff: bool) -> ExitCode {
         match self.get(&format!("/api/v1/spec-drafts/{id}/changes")).await {
             Ok(a) => self.finish(&a, |b| changes_summary(b, diff)),
             Err(code) => code,
         }
+    }
+
+    pub async fn draft_content(&self, id: &str, path: Option<&str>) -> ExitCode {
+        let mut req = self
+            .http
+            .get(format!("{}/api/v1/spec-drafts/{id}/content", self.base));
+        if let Some(path) = path {
+            req = req.query(&[("path", path)]);
+        }
+        let a = match self.send(req).await {
+            Ok(a) => a,
+            Err(code) => return code,
+        };
+        if !a.ok() || self.json {
+            return self.finish(&a, |_| String::new());
+        }
+        write!(std::io::stdout(), "{}", text(&a.body["content"])).best_effort("print the content");
+        ExitCode::SUCCESS
     }
 
     pub async fn draft_action(&self, id: &str, action: &str, body: &Value) -> ExitCode {
@@ -2149,7 +2199,7 @@ fn draft_line(d: &Value) -> String {
     format!(
         "{}  {}  {} {}",
         text(&d["id"]),
-        text(&d["path"]),
+        d["path"].as_str().unwrap_or("-"),
         text(&d["state"]),
         d["failure"]["code"].as_str().unwrap_or_default()
     )
@@ -2216,6 +2266,26 @@ fn draft_summary(d: &Value) -> String {
     }
     if let Some(spec) = d["spec_id"].as_str() {
         lines.push(format!("spec {spec} commit {}", text(&d["commit"])));
+    } else if let Some(commit) = d["commit"].as_str() {
+        lines.push(format!("commit {commit}"));
+    }
+    for spec in d["specs"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "spec {} {}",
+            text(&spec["spec_id"]),
+            text(&spec["path"])
+        ));
+    }
+    for problem in d["register_problems"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "register_problem {}: {} {}",
+            text(&problem["path"]),
+            text(&problem["code"]),
+            problem["params"]
+        ));
+    }
+    if let Some(expires) = d["idle_expires_at"].as_str() {
+        lines.push(format!("idle_expires_at {expires}"));
     }
     let actions: Vec<String> = d["available_actions"]
         .as_array()
