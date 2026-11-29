@@ -3,7 +3,7 @@ use serde_json::Value;
 use crate::Ctx;
 use crate::event::Event;
 use crate::ids::{DecisionRequestId, IssueIntakeId, ProjectId, RepoId, SpecDraftId, SpecId};
-use crate::issue_intake::MANUAL_RETRY_LIMIT;
+pub use crate::issue_intake::MANUAL_RETRY_LIMIT;
 use crate::model::Coded;
 use crate::rejection::Rejection;
 use crate::time::Timestamp;

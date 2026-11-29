@@ -69,7 +69,7 @@ export function InboxCard({
           rel="noreferrer"
           target="_blank"
         >
-          {t("inbox.fromIssue", { number: issue.number })}
+          {t("inbox.fromTracker", { key: issue.key })}
         </a>
       )}
       {decision && context !== "" && (

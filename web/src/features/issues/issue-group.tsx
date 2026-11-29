@@ -11,7 +11,7 @@ import { Badge } from "@/ui/badge";
 import { Skeleton } from "@/ui/skeleton";
 
 import { AddIssueDialog } from "./add-issue-dialog";
-import type { IssueIntake } from "./queries";
+import type { TrackerIntake } from "./queries";
 import {
   dismissIssueIntake,
   retryIssueIntake,
@@ -35,7 +35,7 @@ function useRefresh() {
     );
 }
 
-function Actions({ intake }: { intake: IssueIntake }) {
+function Actions({ intake }: { intake: TrackerIntake }) {
   const t = useT();
   const refresh = useRefresh();
   return (
@@ -72,30 +72,53 @@ function Actions({ intake }: { intake: IssueIntake }) {
   );
 }
 
-function IntakeRow({ intake }: { intake: IssueIntake }) {
+function IntakeRow({ intake }: { intake: TrackerIntake }) {
   const t = useT();
+  const sourceLabel =
+    intake.repo != null
+      ? intake.repo.full_name
+      : `${intake.provider} · ${intake.integration_id}`;
   return (
     <li className="flex flex-col gap-2 border-t border-border p-4 first:border-t-0 sm:flex-row sm:items-start sm:gap-4">
-      <div className="flex shrink-0 flex-wrap items-center gap-2 sm:w-40 sm:flex-col sm:items-start">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 sm:w-44 sm:flex-col sm:items-start">
         <a
           className={LINK}
-          href={intake.issue.url}
+          href={intake.item.url}
           rel="noreferrer"
           target="_blank"
         >
-          {t("issues.number", { number: intake.issue.number })}
+          {intake.item.display_key}
         </a>
         <Badge tone={stateTone(intake.state)}>
           {label(t, "issues.state", intake.state)}
         </Badge>
+        {intake.synced_state != null && intake.synced_state !== "" && (
+          <Badge tone="neutral">
+            {t("issues.syncedState", { state: intake.synced_state })}
+          </Badge>
+        )}
       </div>
       <div className="min-w-0 flex-1 space-y-1">
-        <p className="break-words">{intake.issue.title}</p>
+        <p className="break-words">{intake.item.title}</p>
         <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
           <Badge>{label(t, "kind", intake.kind)}</Badge>
           <Badge>{label(t, "issues.lane", intake.lane)}</Badge>
-          <span>{intake.repo.full_name}</span>
+          <span className="break-words">{sourceLabel}</span>
         </p>
+        {intake.decision_mirrors.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {intake.decision_mirrors.map((mirror) => (
+              <Badge
+                key={mirror.decision_id}
+                tone={mirror.answered_at == null ? "attention" : "success"}
+              >
+                {mirror.answered_at == null
+                  ? t("issues.mirror.open", { token: mirror.token })
+                  : t("issues.mirror.answered", { token: mirror.token })}
+              </Badge>
+            ))}
+          </div>
+        )}
         {intake.spec != null && (
           <Link
             to="/docs/$projectId"
@@ -126,13 +149,21 @@ function IntakeRow({ intake }: { intake: IssueIntake }) {
 
 export function IssueGroup({ project }: { project: ProjectItem }) {
   const t = useT();
-  const entry = project.workflow.issue;
-  const intakes = useIssueIntakes(project.id, entry != null);
-  if (entry == null) {
+  const tracker = project.workflow.tracker;
+  const issue = project.workflow.issue;
+  const enabled = tracker != null || issue != null;
+  const intakes = useIssueIntakes(project.id, enabled);
+  if (!enabled) {
     return null;
   }
-  const headingId = `issues-${project.id}`;
+  const headingId = `tracker-${project.id}`;
   const items = intakes.data ?? [];
+  const emptyText =
+    tracker != null
+      ? tracker.trigger === "state" && tracker.trigger_state != null
+        ? t("issues.empty.state", { state: tracker.trigger_state })
+        : t("issues.empty", { label: tracker.trigger_label })
+      : t("issues.empty", { label: issue?.trigger_label ?? "saka:intake" });
   return (
     <section aria-labelledby={headingId} className="border-t border-border">
       <header className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4">
@@ -162,9 +193,7 @@ export function IssueGroup({ project }: { project: ProjectItem }) {
           <Skeleton className="h-6" />
         </div>
       ) : items.length === 0 ? (
-        <p className="p-4 text-sm text-muted-foreground">
-          {t("issues.empty", { label: entry.trigger_label })}
-        </p>
+        <p className="p-4 text-sm text-muted-foreground">{emptyText}</p>
       ) : (
         <ul>
           {items.map((intake) => (

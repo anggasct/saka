@@ -110,6 +110,12 @@ pub struct PostedTrackerComment {
     pub url: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrackerHealth {
+    pub workspace: Option<String>,
+    pub projects: Option<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackerWebhookDelivery {
     pub delivery_id: String,
@@ -252,6 +258,10 @@ pub trait WorkTracker: Send + Sync {
         _body: &[u8],
     ) -> PortResult<TrackerWebhookDelivery> {
         Err(PortError::tracker_unsupported("webhooks"))
+    }
+
+    async fn check_health(&self, _integration_id: &str) -> PortResult<TrackerHealth> {
+        Err(PortError::permanent("unsupported_by_adapter", json!({})))
     }
 }
 

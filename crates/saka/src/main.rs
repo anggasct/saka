@@ -115,9 +115,9 @@ enum Command {
     #[command(about = "Spec drafts the architect writes from an idea")]
     #[command(subcommand)]
     Draft(DraftCmd),
-    #[command(about = "Issues from GitHub or GitLab that become specs")]
+    #[command(about = "Work tracker intakes (Plane, GitHub, GitLab) that become specs")]
     #[command(subcommand)]
-    Issue(IssueCmd),
+    Tracker(TrackerCmd),
     #[command(about = "Permission requests from agent sessions")]
     #[command(subcommand)]
     Permission(PermissionCmd),
@@ -853,30 +853,36 @@ enum TaskCmd {
 }
 
 #[derive(Subcommand)]
-enum IssueCmd {
-    #[command(about = "Lists the issue intakes of a project")]
+enum TrackerCmd {
+    #[command(about = "Lists the tracker intakes of a project")]
     List {
         #[arg(help = "Project id or name")]
         project: String,
         #[arg(help = "One or more states, comma-separated", long)]
         state: Option<String>,
+        #[arg(help = "Filter by tracker integration id", long)]
+        integration: Option<String>,
     },
-    #[command(about = "Takes an issue in as a spec, as an operator")]
+    #[command(about = "Takes a tracker item in as a spec, as an operator")]
     Intake {
         #[arg(help = "Project id or name")]
         project: String,
-        #[arg(help = "The issue number")]
-        number: u64,
         #[arg(
-            help = "Name of the repo binding (needed when the project has more than one repo)",
+            help = "Native tracker item id (for example a Plane work-item UUID or issue number)"
+        )]
+        external_id: String,
+        #[arg(help = "Tracker integration id (defaults to project workflow)", long)]
+        integration: Option<String>,
+        #[arg(
+            help = "Tracker container id or repo binding name (defaults to project workflow)",
             long
         )]
-        repo: Option<String>,
+        container: Option<String>,
     },
     #[command(about = "Turns an intake down before its spec is approved")]
     Dismiss {
         id: String,
-        #[arg(help = "Posted on the issue (at most 500 characters)", long)]
+        #[arg(help = "Posted on the tracker item (at most 500 characters)", long)]
         reason: Option<String>,
     },
     #[command(about = "Runs a failed intake again (at most three times)")]
@@ -1432,20 +1438,36 @@ fn run(cli: Cli) -> Result<ExitCode, ExitCode> {
             };
             current_thread()?.block_on(client.spec_draft(&new))
         }
-        Command::Issue(cmd) => {
+        Command::Tracker(cmd) => {
             let client = connect(server(cli.server)?, cli.json, cli.token_file.as_deref())?;
             current_thread()?.block_on(async {
                 match cmd {
-                    IssueCmd::List { project, state } => {
-                        client.issue_list(&project, state.as_deref()).await
-                    }
-                    IssueCmd::Intake {
+                    TrackerCmd::List {
                         project,
-                        number,
-                        repo,
-                    } => client.issue_intake(&project, number, repo.as_deref()).await,
-                    IssueCmd::Dismiss { id, reason } => client.issue_dismiss(&id, reason).await,
-                    IssueCmd::Retry { id } => client.issue_retry(&id).await,
+                        state,
+                        integration,
+                    } => {
+                        client
+                            .tracker_list(&project, state.as_deref(), integration.as_deref())
+                            .await
+                    }
+                    TrackerCmd::Intake {
+                        project,
+                        external_id,
+                        integration,
+                        container,
+                    } => {
+                        client
+                            .tracker_intake(
+                                &project,
+                                &external_id,
+                                integration.as_deref(),
+                                container.as_deref(),
+                            )
+                            .await
+                    }
+                    TrackerCmd::Dismiss { id, reason } => client.tracker_dismiss(&id, reason).await,
+                    TrackerCmd::Retry { id } => client.tracker_retry(&id).await,
                 }
             })
         }

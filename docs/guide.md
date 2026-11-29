@@ -251,44 +251,46 @@ A check ends in one outcome. `reproduced`: a command failed. `not_reproduced`: e
 
 The agent has three checks per dev run. The third check that is not `reproduced`, or a dev session that ends without `reproduced`, blocks the task with `regression_not_reproduced`. Retry resets the branch of the task to the base it was created from, records the old head in the `delivery.regression.branch_reset` event, and starts a new dev run with the same instructions. A fix round after review does not ask for another check. Metrics: `saka_regression_checks_total{outcome}`.
 
-## Issues become specs
+## Work trackers become specs
 
-A `[workflow.issue]` table in `saka.toml` lets Saka turn GitHub or GitLab issues into specs, for a workflow that takes specs (not `review_only`). Every field is optional:
+A `[workflow.tracker]` table in `saka.toml` connects a project to an external work tracker configured under `[[tracker]]` in `config.toml` (such as Plane) or to an SCM integration's issue tracker (GitHub or GitLab). Legacy `[workflow.issue]` tables continue to work for GitHub and GitLab issues.
 
 ```toml
-[workflow.issue]
-trigger = "label"              # label (default) | auto
-trigger_label = "saka:intake"  # 1 to 50 characters, no comma
-labels = []                    # extra labels the issue must all carry
-exclude_labels = ["wontfix", "duplicate", "question"]
-kind_labels = { bug = "bugfix", chore = "chore", refactor = "refactor", security = "security_patch" }
-default_kind = "feature"
-include_confidential = false   # GitLab confidential issues
-max_open = 20                  # intakes waiting for approval, 1 to 100
+[workflow.tracker]
+integration_id = "plane"
+container_id = "11111111-2222-3333-4444-555555555555"
+trigger = "state"                 # state | label | auto
+trigger_state = "Ready for Spec"  # required when trigger = "state"
+trigger_label = "saka:intake"     # used when trigger = "label"
+allowed_actors = []               # optional allow-list of tracker actor ids
+max_open = 20                     # intakes waiting for approval, 1 to 100
 
-[workflow.issue.bugfix]        # optional: the light lane for bugs
-done_when = ["cargo test --locked"]
-regression = ["cargo test --locked"]
+[workflow.tracker.state_map]      # optional best-effort board state sync
+drafting = "Spec Drafting"
+awaiting_decision = "Needs Input"
+awaiting_approval = "Ready for Approval"
+in_progress = "In Progress"
+in_review = "In Review"
+done = "Done"
+dismissed = "Cancelled"
 ```
 
-Someone with write access starts an intake by adding the `trigger_label` to an issue, or by commenting `/saka intake` at the start of a line (not in a quote or a code block). With `trigger = "auto"`, an issue created by someone with write access also starts one. You can take an issue in yourself with Add issue in Delivery or `saka issue intake <project> <number> [--repo <name>]`.
+Someone with write access (in Plane, a workspace member with Member or Admin role; Guest and Viewer accounts are rejected) starts an intake by moving an item into `trigger_state`, adding `trigger_label`, or commenting `/saka intake` at the start of a line (not inside a quote or code block). When `allowed_actors` is non-empty, the actor must also appear in that list. You can also take an item in manually via Delivery or `saka tracker intake <project> <external_id> [--integration <id>] [--container <id>]`.
 
-**Only users with write access can start an intake.** Anyone can open an issue on a public repo, so Saka checks the write access of whoever added the label, wrote the comment, or created the issue. Everyone else is ignored without a word on the issue; Saka only logs `intake.issue.denied` and counts it in `saka_issue_intake_denied_total`. The issue text is untrusted: Saka redacts secrets, keeps at most 16 KiB, writes it into a quick spec as plain text that cannot add a section, a criterion, or a command, and hands it to the architect inside a fenced block marked as untrusted data. Comments written after the intake never reach the spec.
+When an architect or dev session asks a decision question on a run that started from a tracker item, Saka posts a formatted comment carrying a `D-XXXXXX` token and transitions the intake to `awaiting_decision`. Authorized tracker members can answer directly on the tracker item with `/saka decide D-XXXXXX <1|2|3> [short note]` (outside quotes and code blocks), or answer in Saka Inbox (which posts a confirmation comment back to the tracker). Untrusted titles, bodies, labels, and reply notes are secret-redacted, stripped of control characters, length-capped, and wrapped inside a fenced `untrusted-tracker-item` block before reaching agent packets.
 
-The labels pick the kind (`kind_labels`, the safest kind wins when several match, `default_kind` when none does). A `bugfix` issue with a `[workflow.issue.bugfix]` table becomes a quick bugfix spec with those commands. Every other issue goes through the architect, with the template of its kind. Both end in a spec waiting for your approval: Inbox shows it with a link to the issue, and nothing runs before you approve it. Issues from before you turned the entry on are not taken in; an edit of the issue after the intake does not change the spec.
-
-Saka answers on the issue, once per milestone: accepted, the spec is ready for approval, approved, the first pull request, done, dismissed, failed, and when `max_open` is full. The comments carry no local path or secret, and a link to Saka only when `[notify] public_url` is set. The pull request of the last step of the spec says `Closes #<number>` (or `Closes <owner>/<repo>#<number>` when the step is in another repo), so the provider closes the issue when the code merges into the default branch. Saka also closes the issue itself, as completed, about a minute after the last step merges, so the issue closes even when the project delivers to another base branch; if the provider already closed it, Saka only records that. The `done` comment names the base branch. A reopened issue is not closed again. Closing the issue before approval withdraws the spec or cancels the draft. In Delivery, the group From issues lists each intake with its state, lane, kind, and spec or draft, with Retry (at most three times) and Dismiss. A failed intake also opens an Inbox item. Dismiss works until the spec is approved; after that, cancel its task.
+State synchronization (`state_map`) and external PR link attachment run as best-effort background jobs and never block code merge or deployment. Point tracker webhooks at `POST /hooks/tracker/{integration_id}` on the `[hooks]` listener; Plane Webhook v2 deliveries are verified with constant-time HMAC-SHA256 (`X-Plane-Signature-256`) over the raw body before JSON parsing, require a valid `X-Plane-Delivery` header, and deduplicate deliveries before scheduling a scan.
 
 ```
-saka issue list <project> [--state accepted,failed]
-saka issue intake <project> <number> [--repo <name>]
-saka issue dismiss <intake id> [--reason <text>]
-saka issue retry <intake id>
+saka tracker list <project> [--state accepted,failed] [--integration plane]
+saka tracker intake <project> <external_id> [--integration plane] [--container <id>]
+saka tracker dismiss <intake id> [--reason <text>]
+saka tracker retry <intake id>
 ```
 
 Exit codes follow the rest of the CLI: 0 done, 1 failed, 4 refused (already taken in, already approved, nothing to retry), `--json` prints the response.
 
-Intake needs the integration to read issues and write comments. For a GitHub App that is the Issues permission (read and write) and the Issues event; `saka scm create-app` asks for both, and an App you created earlier must accept them in its settings. `saka doctor` reports a missing permission or event. For GitLab, the project hook needs the issue events (`issues_events`) and comment events (`note_events`); `saka doctor` reports a missing `issues_events` when a project takes issues. Without a webhook Saka polls, so an intake starts within `poll_interval_secs`.
+Run `saka doctor` (or `saka doctor --check tracker.credential`) to verify connectivity and API token permissions for every `[[tracker]]` entry alongside SCM and host checks. Without a webhook Saka polls every `poll_interval_secs`.
 
 ## Reverting a merged task
 

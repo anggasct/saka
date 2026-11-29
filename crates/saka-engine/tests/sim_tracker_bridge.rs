@@ -144,6 +144,36 @@ fn plane_state_trigger_syncs_full_lifecycle_including_review_fix_and_idempotent_
     }));
 
     let spec_id = found.spec_id.unwrap();
+    let inbox_items = sim
+        .engine()
+        .inbox(
+            &saka_engine::InboxFilter {
+                project: Some(sim.project_id),
+                kind: None,
+                closed: false,
+            },
+            &saka_engine::Page {
+                after: None,
+                limit: 50,
+            },
+        )
+        .unwrap()
+        .items;
+    let approval = inbox_items
+        .iter()
+        .find(|i| i.spec_id == Some(spec_id) && i.subject == saka_core::vocab::InboxSubject::Spec)
+        .unwrap();
+    assert_eq!(approval.params["tracker"]["integration_id"], PLANE_ID);
+    assert_eq!(approval.params["tracker"]["provider"], "plane");
+    assert_eq!(approval.params["tracker"]["container_id"], PLANE_PROJECT);
+    assert_eq!(approval.params["tracker"]["external_id"], "wi-12");
+    assert_eq!(approval.params["tracker"]["display_key"], "APP-12");
+    assert_eq!(approval.params["tracker"]["title"], "Export invoices");
+    assert!(
+        approval.params["tracker"]["url"]
+            .as_str()
+            .is_some_and(|u| !u.is_empty())
+    );
     let revision = sim.engine().spec(spec_id).unwrap().unwrap().revision.id;
     sim.approve_spec(spec_id, revision).unwrap();
 

@@ -108,6 +108,8 @@ pub struct Workflow {
     pub change_request: Option<WorkflowEntry>,
     /// The entry point for issues turned into specs; `null` when the file has no `[workflow.issue]`.
     pub issue: Option<IssueWorkflow>,
+    /// The entry point for work tracker items turned into specs; `null` when the file has no `[workflow.tracker]`.
+    pub tracker: Option<TrackerWorkflow>,
     /// The stages in pipeline order, each with its trigger.
     pub stages: Vec<WorkflowStage>,
     /// How many fix rounds a task gets at most (`1..=10`); counts only when the workflow has a `fix` stage.
@@ -175,6 +177,38 @@ pub struct IssueBugfixCommands {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
+pub struct TrackerWorkflow {
+    /// Configured `[[tracker]]` or `[[scm]]` integration id.
+    pub integration_id: String,
+    /// Project or container identifier in the tracker.
+    pub container_id: String,
+    /// `state | label | auto`
+    pub trigger: String,
+    /// The label a user with write access sets to start an intake when `trigger = "label"`.
+    pub trigger_label: String,
+    /// The tracker state name that starts an intake when `trigger = "state"`.
+    pub trigger_state: Option<String>,
+    /// An item is a candidate only when it carries all of these labels; empty requires none.
+    pub labels: Vec<String>,
+    /// An item carrying any of these labels is skipped.
+    pub exclude_labels: Vec<String>,
+    /// Label (lower case) to work kind (`feature | bugfix | refactor | chore | security_patch`).
+    pub kind_labels: BTreeMap<String, String>,
+    /// The kind of an item with no kind label.
+    pub default_kind: String,
+    /// Whether confidential items are taken.
+    pub include_confidential: bool,
+    /// How many intakes that wait for approval a project holds at most (`1..=100`).
+    pub max_open: u32,
+    /// Optional allow-list of tracker actor identifiers permitted to trigger intake or reply to decisions.
+    pub allowed_actors: Vec<String>,
+    /// Map of Saka intake state (`drafting`, `awaiting_decision`, `awaiting_approval`, `in_progress`, `in_review`, `done`, `dismissed`) to native tracker state name.
+    pub state_map: BTreeMap<String, String>,
+    /// The commands of the light bugfix lane; `null` sends bugfix items through the architect.
+    pub bugfix: Option<IssueBugfixCommands>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
 pub struct WorkflowStage {
     /// `dev | review | fix | merge`
     pub stage: String,
@@ -210,6 +244,33 @@ impl From<&saka_core::workflow::Workflow> for Workflow {
                 default_kind: e.default_kind.as_str().to_string(),
                 include_confidential: e.include_confidential,
                 max_open: e.max_open,
+                bugfix: e.bugfix.as_ref().map(|b| IssueBugfixCommands {
+                    done_when: b.done_when.clone(),
+                    regression: b.regression.clone(),
+                }),
+            }),
+            tracker: w.tracker.as_ref().map(|e| TrackerWorkflow {
+                integration_id: e.integration_id.clone(),
+                container_id: e.container_id.clone(),
+                trigger: e.trigger.as_str().to_string(),
+                trigger_label: e.trigger_label.clone(),
+                trigger_state: e.trigger_state.clone(),
+                labels: e.labels.clone(),
+                exclude_labels: e.exclude_labels.clone(),
+                kind_labels: e
+                    .kind_labels
+                    .iter()
+                    .map(|(label, kind)| (label.clone(), kind.as_str().to_string()))
+                    .collect(),
+                default_kind: e.default_kind.as_str().to_string(),
+                include_confidential: e.include_confidential,
+                max_open: e.max_open,
+                allowed_actors: e.allowed_actors.clone(),
+                state_map: e
+                    .state_map
+                    .iter()
+                    .map(|(state, target)| (state.as_str().to_string(), target.clone()))
+                    .collect(),
                 bugfix: e.bugfix.as_ref().map(|b| IssueBugfixCommands {
                     done_when: b.done_when.clone(),
                     regression: b.regression.clone(),
@@ -4982,25 +5043,33 @@ pub struct CeremonyFinishBody {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
-pub struct IssueIntake {
+pub struct TrackerIntake {
     pub id: Uuid,
     pub project_id: Uuid,
-    pub repo: IssueIntakeRepo,
-    pub issue: IssueIntakeIssue,
-    /// `accepted | drafting | awaiting_approval | approved | in_progress | done | dismissed | closed | failed`
+    pub integration_id: String,
+    pub provider: String,
+    pub container_id: String,
+    /// Present for SCM-issue intakes tied to a bound repository; `null` for external trackers.
+    pub repo: Option<TrackerIntakeRepo>,
+    pub item: TrackerIntakeItem,
+    /// `accepted | drafting | awaiting_decision | awaiting_approval | approved | in_progress | in_review | done | dismissed | closed | failed`
     pub state: String,
-    /// `bugfix` (a quick spec from the issue) or `draft` (the architect writes the spec).
+    /// `bugfix` (a quick spec from the item) or `draft` (the architect writes the spec).
     pub lane: String,
     /// `feature | bugfix | refactor | chore | security_patch`
     pub kind: String,
-    /// `label | comment | author | operator`: what started the intake.
+    /// `state | label | comment | author | operator`: what started the intake.
     pub cause: String,
-    /// The login of the user with write access, or the operator, who started it.
+    /// The actor with write access, or the operator, who started it.
     pub actor: String,
+    /// Last tracker state name pushed by Saka via `state_map`; `null` if never synced.
+    pub synced_state: Option<String>,
+    /// Decision requests mirrored to comments on this tracker item.
+    pub decision_mirrors: Vec<TrackerDecisionMirror>,
     /// The spec the intake produced; `null` until one exists.
-    pub spec: Option<IssueIntakeSpec>,
+    pub spec: Option<TrackerIntakeSpec>,
     /// The architect draft of the `draft` lane; `null` on the `bugfix` lane.
-    pub draft: Option<IssueIntakeDraft>,
+    pub draft: Option<TrackerIntakeDraft>,
     /// `{code, params}` while `failed`.
     pub failure: Option<Failure>,
     /// Manual retries so far, at most 3.
@@ -5010,7 +5079,7 @@ pub struct IssueIntake {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
-pub struct IssueIntakeRepo {
+pub struct TrackerIntakeRepo {
     pub id: Uuid,
     /// The binding name in `saka.toml`.
     pub name: String,
@@ -5018,16 +5087,29 @@ pub struct IssueIntakeRepo {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
-pub struct IssueIntakeIssue {
-    pub number: u64,
+pub struct TrackerIntakeItem {
+    pub external_id: String,
+    /// Human-readable tracker key such as `APP-12` or `#42`.
+    pub display_key: String,
     pub url: String,
-    /// One line, at most 120 characters, control characters removed.
+    /// One line, at most 120 characters, control characters removed and secrets redacted.
     pub title: String,
     pub author: String,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
-pub struct IssueIntakeSpec {
+pub struct TrackerDecisionMirror {
+    pub decision_id: Uuid,
+    /// Decision mirror token such as `D-7K3M9Q`.
+    pub token: String,
+    pub posted_comment_id: Option<String>,
+    pub reply_actor: Option<String>,
+    pub posted_at: Option<String>,
+    pub answered_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TrackerIntakeSpec {
     pub id: Uuid,
     pub path: String,
     /// `draft | ready | approved | shipped | withdrawn`
@@ -5035,29 +5117,29 @@ pub struct IssueIntakeSpec {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
-pub struct IssueIntakeDraft {
+pub struct TrackerIntakeDraft {
     pub id: Uuid,
     /// The draft state, as in `SpecDraft.state`.
     pub state: String,
 }
 
-impl IssueIntake {
-    pub fn from_view(v: &saka_engine::IssueIntakeView) -> IssueIntake {
+impl TrackerIntake {
+    pub fn from_view(v: &saka_engine::TrackerIntakeView) -> TrackerIntake {
         let i = &v.intake;
-        IssueIntake {
+        TrackerIntake {
             id: i.id.0,
             project_id: i.project_id.0,
-            repo: IssueIntakeRepo {
-                id: i.repo_id.0,
-                name: v.repo.as_ref().map(|r| r.name.clone()).unwrap_or_default(),
-                full_name: v
-                    .repo
-                    .as_ref()
-                    .map(|r| r.full_name.clone())
-                    .unwrap_or_default(),
-            },
-            issue: IssueIntakeIssue {
-                number: i.number,
+            integration_id: i.integration_id.clone(),
+            provider: i.provider.clone(),
+            container_id: i.container_id.clone(),
+            repo: v.repo.as_ref().map(|r| TrackerIntakeRepo {
+                id: r.id.0,
+                name: r.name.clone(),
+                full_name: r.full_name.clone(),
+            }),
+            item: TrackerIntakeItem {
+                external_id: i.external_id.clone(),
+                display_key: i.display_key.clone(),
                 url: i.url.clone(),
                 title: i.title.clone(),
                 author: i.author.clone(),
@@ -5067,12 +5149,25 @@ impl IssueIntake {
             kind: i.kind.as_str().to_string(),
             cause: i.cause.as_str().to_string(),
             actor: i.actor.clone(),
-            spec: v.spec.as_ref().map(|s| IssueIntakeSpec {
+            synced_state: i.synced_state.clone(),
+            decision_mirrors: v
+                .decision_mirrors
+                .iter()
+                .map(|m| TrackerDecisionMirror {
+                    decision_id: m.decision_id.0,
+                    token: m.token.clone(),
+                    posted_comment_id: m.posted_comment_id.clone(),
+                    reply_actor: m.reply_actor.clone(),
+                    posted_at: m.posted_at.map(time),
+                    answered_at: m.answered_at.map(time),
+                })
+                .collect(),
+            spec: v.spec.as_ref().map(|s| TrackerIntakeSpec {
                 id: s.id.0,
                 path: s.path.clone(),
                 state: s.state.as_str().to_string(),
             }),
-            draft: v.draft.as_ref().map(|d| IssueIntakeDraft {
+            draft: v.draft.as_ref().map(|d| TrackerIntakeDraft {
                 id: d.id.0,
                 state: d.state.as_str().to_string(),
             }),
@@ -5089,31 +5184,36 @@ impl IssueIntake {
 
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
-pub struct IssueIntakeQuery {
-    /// One or more of `accepted, drafting, awaiting_approval, approved, in_progress, done, dismissed, closed, failed`, comma-separated.
+pub struct TrackerIntakeQuery {
+    /// One or more of `accepted, drafting, awaiting_decision, awaiting_approval, approved, in_progress, in_review, done, dismissed, closed, failed`, comma-separated.
     pub state: Option<String>,
+    /// Optional tracker integration id filter.
+    pub integration_id: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CreateIssueIntakeBody {
-    /// The issue number in the repo (GitHub issue number, GitLab issue iid). A pull request number is refused.
-    pub number: u64,
-    /// The repo binding name in `saka.toml`; required when the project has more than one repo.
+pub struct CreateTrackerIntakeBody {
+    /// Optional tracker integration id; defaults to the project's `[workflow.tracker]` or bound repo integration.
     #[serde(default)]
-    pub repo: Option<String>,
+    pub integration_id: Option<String>,
+    /// Optional container id or repo binding name; required when using `[workflow.issue]` with multiple repos.
+    #[serde(default)]
+    pub container_id: Option<String>,
+    /// The native item identifier in the tracker (for example a Plane work-item UUID or GitHub/GitLab issue number).
+    pub external_id: String,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DismissIssueIntakeBody {
-    /// At most 500 characters; posted on the issue with the "not planned" comment.
+pub struct DismissTrackerIntakeBody {
+    /// At most 500 characters; posted on the tracker item with the dismissed comment.
     #[serde(default)]
     pub reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RetryIssueIntakeBody {}
+pub struct RetryTrackerIntakeBody {}

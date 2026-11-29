@@ -179,6 +179,10 @@ impl WorkTracker for TrackerRouter {
         self.get(integration_id)?
             .verify_webhook(integration_id, headers, body)
     }
+
+    async fn check_health(&self, integration_id: &str) -> PortResult<saka_ports::TrackerHealth> {
+        self.get(integration_id)?.check_health(integration_id).await
+    }
 }
 
 struct ScmRouter(HashMap<String, Arc<dyn Scm>>);

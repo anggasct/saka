@@ -986,3 +986,61 @@ fn a_repo_whose_project_takes_issues_needs_the_issue_events_on_its_webhook() {
     assert_eq!(with, pairs(&[("warn", "repo_webhook_events_missing")]));
     assert_eq!(params["missing"], json!(["issues_events"]));
 }
+
+#[test]
+fn tracker_credential_check_reports_health_and_token_failures() {
+    let mut cfg = SimConfig::default();
+    cfg.trackers.push(saka_engine::TrackerIntegration {
+        id: "plane".into(),
+        provider: "plane".into(),
+        allowed_actors: Vec::new(),
+        poll_interval_ms: 15_000,
+    });
+    let sim = Sim::new(cfg);
+    let app = api(&sim);
+
+    let ok = get(&sim, &app, "/api/v1/diagnostics?check=tracker.credential");
+    assert_eq!(ok.status, StatusCode::OK, "{}", ok.text);
+    let found = check(&ok.body, "tracker.credential");
+    assert_eq!(found["subject"]["kind"], "integration");
+    assert_eq!(found["subject"]["id"], "plane");
+    assert_eq!(found["status"], "pass");
+    assert_eq!(found["code"], "tracker_credential_ok");
+
+    sim.world.set_tracker_health(
+        "plane",
+        Err(saka_ports::PortError::permanent(
+            "tracker_token_invalid",
+            json!({ "status": 401 }),
+        )),
+    );
+    let bad = get(&sim, &app, "/api/v1/diagnostics?check=tracker.credential");
+    let found = check(&bad.body, "tracker.credential");
+    assert_eq!(found["status"], "fail");
+    assert_eq!(found["code"], "tracker_token_invalid");
+    assert_eq!(found["fix"]["code"], "update_tracker_token");
+
+    sim.world.set_tracker_health(
+        "plane",
+        Err(saka_ports::PortError::permanent(
+            "tracker_token_forbidden",
+            json!({ "status": 403 }),
+        )),
+    );
+    let forbidden = get(&sim, &app, "/api/v1/diagnostics?check=tracker.credential");
+    let found = check(&forbidden.body, "tracker.credential");
+    assert_eq!(found["status"], "fail");
+    assert_eq!(found["code"], "tracker_token_forbidden");
+
+    sim.world.set_tracker_health(
+        "plane",
+        Err(saka_ports::PortError::tracker_unavailable(
+            Some(503),
+            "plane down",
+        )),
+    );
+    let down = get(&sim, &app, "/api/v1/diagnostics?check=tracker.credential");
+    let found = check(&down.body, "tracker.credential");
+    assert_eq!(found["status"], "fail");
+    assert_eq!(found["code"], "tracker_unreachable");
+}

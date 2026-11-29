@@ -10,7 +10,7 @@ import { project, PROJECT_ID, spec } from "@/test/fixtures";
 import { REQUESTS, RULES } from "@/test/permission-fixtures";
 import { ENVIRONMENTS } from "@/test/deploy-fixtures";
 import { HOOK_RUNS, HOOKS } from "@/test/hooks-fixtures";
-import { issueProject } from "@/test/issue-fixtures";
+import { issueProject, trackerProject } from "@/test/issue-fixtures";
 import { renderApp } from "@/test/render";
 import {
   invalidConfig,
@@ -367,6 +367,23 @@ describe("Workflow", () => {
         "Issues (every issue by a user with write access)",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("shows the configured tracker integration, trigger state, and state sync map read-only", async () => {
+    fakeApi(routes({ [PROJECT]: { body: trackerProject } }));
+    renderApp(SETTINGS);
+    const workflow = await screen.findByRole("region", { name: "Workflow" });
+    const panel = within(workflow);
+    expect(panel.getByText("Tracker intake")).toBeInTheDocument();
+    expect(panel.getByText("plane")).toBeInTheDocument();
+    expect(panel.getByText("proj-uuid-1")).toBeInTheDocument();
+    expect(panel.getByText("Ready for Spec")).toBeInTheDocument();
+    expect(panel.getByText("pm-user-1")).toBeInTheDocument();
+    expect(panel.getByText("Drafting -> Spec Drafting")).toBeInTheDocument();
+    expect(panel.getByText("In review -> In Review")).toBeInTheDocument();
+    expect(
+      workflow.querySelectorAll("input, select, textarea, button"),
+    ).toHaveLength(0);
   });
 
   it("lists the overrides per kind and whether the operator allows unreviewed chores", async () => {

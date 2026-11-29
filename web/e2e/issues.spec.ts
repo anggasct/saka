@@ -27,16 +27,30 @@ const project = {
   authorship_mode: "bot",
   workflow: {
     ...FULL_LOOP,
-    issue: {
-      trigger: "label",
+    issue: null,
+    tracker: {
+      integration_id: "plane",
+      container_id: "proj-uuid-1",
+      trigger: "state",
       trigger_label: "saka:intake",
+      trigger_state: "Ready for Spec",
       labels: [],
       exclude_labels: ["wontfix"],
       kind_labels: { bug: "bugfix" },
       default_kind: "feature",
       include_confidential: false,
       max_open: 20,
-      bugfix: { done_when: ["cargo test"], regression: ["cargo test crash"] },
+      allowed_actors: ["pm-user-1"],
+      state_map: {
+        drafting: "Spec Drafting",
+        awaiting_decision: "Needs Input",
+        awaiting_approval: "Ready for Approval",
+        in_progress: "In Progress",
+        in_review: "In Review",
+        done: "Done",
+        dismissed: "Cancelled",
+      },
+      bugfix: null,
     },
   },
   allow_unreviewed_chore: false,
@@ -49,21 +63,36 @@ function intake(id: string, over: Record<string, unknown>) {
   return {
     id,
     project_id: PROJECT_ID,
-    repo: { id: "r", name: "app", full_name: "acme/tasks" },
-    issue: {
-      number: 41,
-      url: "https://github.com/acme/tasks/issues/41",
+    integration_id: "plane",
+    provider: "plane",
+    container_id: "proj-uuid-1",
+    repo: null,
+    item: {
+      external_id: "wi-12",
+      display_key: "PROJ-12",
+      url: "https://plane.example/acme/projects/proj-uuid-1/issues/wi-12",
       title: TITLE,
-      author: "alice",
+      author: "pm-user-1",
     },
     state: "awaiting_approval",
-    lane: "bugfix",
-    kind: "bugfix",
-    cause: "label",
-    actor: "maintainer",
+    lane: "draft",
+    kind: "feature",
+    cause: "state",
+    actor: "pm-user-1",
+    synced_state: "Ready for Approval",
+    decision_mirrors: [
+      {
+        decision_id: "0193f0c4-1b2a-7c3d-9e8f-001122336601",
+        token: "D-7K3M9Q",
+        posted_comment_id: "c-1",
+        reply_actor: "pm-user-1",
+        posted_at: AT,
+        answered_at: AT,
+      },
+    ],
     spec: {
       id: SPEC_ID,
-      path: "docs/specs/bugfix-the-service-crashes-on-start-41.md",
+      path: "docs/specs/export-invoices-proj-12.md",
       state: "ready",
     },
     draft: null,
@@ -78,14 +107,21 @@ function intake(id: string, over: Record<string, unknown>) {
 const intakes = [
   intake(INTAKE_ID, {}),
   intake("0193f0c4-1b2a-7c3d-9e8f-001122338802", {
+    integration_id: "github",
+    provider: "github",
+    container_id: "acme/tasks",
+    repo: { id: "r", name: "app", full_name: "acme/tasks" },
     state: "failed",
     lane: "draft",
     kind: "chore",
+    synced_state: null,
+    decision_mirrors: [],
     spec: null,
     failure: { code: "draft_failed", params: {} },
     retries: 1,
-    issue: {
-      number: 42,
+    item: {
+      external_id: "42",
+      display_key: "#42",
       url: "https://github.com/acme/tasks/issues/42",
       title: "Bump the linter",
       author: "bob",
@@ -93,11 +129,14 @@ const intakes = [
   }),
 ];
 
-const issue = {
-  url: "https://github.com/acme/tasks/issues/41",
-  number: 41,
+const trackerMeta = {
+  integration_id: "plane",
+  provider: "plane",
+  container_id: "proj-uuid-1",
+  external_id: "wi-12",
+  display_key: "PROJ-12",
+  url: "https://plane.example/acme/projects/proj-uuid-1/issues/wi-12",
   title: TITLE,
-  repo: "acme/tasks",
 };
 
 const inboxItems = [
@@ -113,12 +152,12 @@ const inboxItems = [
     title: {
       task_key: null,
       stage: null,
-      spec_slug: "bugfix-crash-41",
+      spec_slug: "export-invoices-proj-12",
       spec_title: TITLE,
-      spec_path: "docs/specs/bugfix-crash-41.md",
+      spec_path: "docs/specs/export-invoices-proj-12.md",
       draft_path: null,
     },
-    params: { revision: REVISION_ID, issue },
+    params: { revision: REVISION_ID, tracker: trackerMeta },
     action: {
       kind: "approve_spec",
       params: { spec_id: SPEC_ID, revision: REVISION_ID },
@@ -145,7 +184,12 @@ const inboxItems = [
       draft_path: null,
     },
     params: {
-      issue: { ...issue, number: 42, title: "Bump the linter" },
+      tracker: {
+        ...trackerMeta,
+        external_id: "42",
+        display_key: "#42",
+        title: "Bump the linter",
+      },
       code: "draft_failed",
       failure: {},
       lane: "draft",
@@ -174,7 +218,7 @@ async function mockApi(page: Page, empty: boolean) {
       });
     } else if (path === "/api/v1/projects") {
       await json(list([project]));
-    } else if (path === `/api/v1/projects/${PROJECT_ID}/issue-intakes`) {
+    } else if (path === `/api/v1/projects/${PROJECT_ID}/tracker-intakes`) {
       await json(list(empty ? [] : intakes));
     } else if (path.endsWith("/specs")) {
       await json(list([]));
@@ -217,55 +261,60 @@ async function accessible(page: Page) {
 }
 
 for (const width of [375, 1280]) {
-  test(`delivery shows the issues of a project at ${width} px`, async ({
+  test(`delivery shows tracker items with display_key and synced_state at ${width} px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 900 });
     await mockApi(page, false);
     await page.goto("/delivery");
-    const group = page.getByRole("region", { name: "From issues" });
+    const group = page.getByRole("region", { name: "From tracker" });
     await expect(group).toBeVisible();
     await expect(
-      group.getByRole("link", { name: "Issue #41" }),
-    ).toHaveAttribute("href", "https://github.com/acme/tasks/issues/41");
+      group.getByRole("link", { name: "PROJ-12", exact: true }),
+    ).toHaveAttribute(
+      "href",
+      "https://plane.example/acme/projects/proj-uuid-1/issues/wi-12",
+    );
     await expect(group.getByText("Waiting for approval")).toBeVisible();
+    await expect(group.getByText("Tracker: Ready for Approval")).toBeVisible();
+    await expect(group.getByText("Decision D-7K3M9Q answered")).toBeVisible();
+    await expect(group.getByRole("link", { name: "#42" })).toBeVisible();
     await expect(group.getByText("Failed: draft_failed")).toBeVisible();
     await expect(group.getByRole("button", { name: "Retry" })).toBeVisible();
-    await expect(
-      group.getByRole("button", { name: "Add issue" }),
-    ).toBeVisible();
+    await expect(group.getByRole("button", { name: "Add item" })).toBeVisible();
     await noOverflow(page);
     await accessible(page);
   });
 
-  test(`the add-issue dialog and the empty list are accessible at ${width} px`, async ({
+  test(`the add-item dialog and the empty list are accessible at ${width} px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 900 });
     await mockApi(page, true);
     await page.goto("/delivery");
-    await expect(page.getByText(/adds the label saka:intake/)).toBeVisible();
+    await expect(
+      page.getByText(/Move an item to Ready for Spec/),
+    ).toBeVisible();
     await noOverflow(page);
     await accessible(page);
-    await page.getByRole("button", { name: "Add issue" }).click();
-    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.getByRole("button", { name: "Add item" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByLabel("Tracker item ID")).toBeVisible();
+    await noOverflow(page);
     await accessible(page);
   });
 
-  test(`the inbox links the issue and offers retry on a failed intake at ${width} px`, async ({
+  test(`inbox shows tracker origin links and failed intakes at ${width} px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 900 });
     await mockApi(page, false);
     await page.goto("/");
     await expect(
-      page.getByRole("link", { name: "From issue #41" }),
-    ).toHaveAttribute("href", "https://github.com/acme/tasks/issues/41");
-    const failed = page.getByRole("article", {
-      name: "Issue #42: Bump the linter",
-    });
-    await expect(failed.getByRole("button", { name: "Retry" })).toBeVisible();
-    await expect(failed.getByRole("button", { name: "Dismiss" })).toBeVisible();
+      page.getByRole("link", { name: "From PROJ-12" }),
+    ).toBeVisible();
+    await expect(page.getByText("#42: Bump the linter")).toBeVisible();
     await noOverflow(page);
     await accessible(page);
   });

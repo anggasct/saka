@@ -487,6 +487,7 @@ fn doctor_runs_the_local_checks_read_only_when_the_server_is_down() {
         "scm.repo_access",
         "scm.webhook",
         "scm.user_link",
+        "tracker.credential",
         "project.user_token",
         "project.config",
         "toolchain.repo",
@@ -511,4 +512,50 @@ fn doctor_runs_the_local_checks_read_only_when_the_server_is_down() {
         })
         .unwrap();
     assert_eq!(version, 1, "the doctor never migrates");
+}
+
+#[test]
+fn doctor_checks_tracker_connectivity_and_token_permissions() {
+    let mut cfg = SimConfig::default();
+    cfg.trackers.push(saka_engine::TrackerIntegration {
+        id: "plane".into(),
+        provider: "plane".into(),
+        allowed_actors: Vec::new(),
+        poll_interval_ms: 15_000,
+    });
+    let sim = Sim::new(cfg);
+    let server = serve_running(&sim);
+    let host = Host::new();
+
+    let ok = doctor(&host, &server, &["--json", "--check", "tracker.credential"]);
+    assert_eq!(code(&ok), 0, "{}{}", stdout(&ok), stderr(&ok));
+    let body: Value = serde_json::from_slice(&ok.stdout).unwrap();
+    let check = body["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "tracker.credential")
+        .unwrap();
+    assert_eq!(check["subject"]["id"], "plane");
+    assert_eq!(check["status"], "pass");
+    assert_eq!(check["code"], "tracker_credential_ok");
+
+    sim.world.set_tracker_health(
+        "plane",
+        Err(saka_ports::PortError::permanent(
+            "tracker_token_invalid",
+            serde_json::json!({ "status": 401 }),
+        )),
+    );
+    let bad = doctor(&host, &server, &["--json", "--check", "tracker.credential"]);
+    assert_eq!(code(&bad), 1, "{}{}", stdout(&bad), stderr(&bad));
+    let body: Value = serde_json::from_slice(&bad.stdout).unwrap();
+    let check = body["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "tracker.credential")
+        .unwrap();
+    assert_eq!(check["status"], "fail");
+    assert_eq!(check["code"], "tracker_token_invalid");
 }

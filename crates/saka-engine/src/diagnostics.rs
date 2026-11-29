@@ -688,6 +688,29 @@ impl Engine {
                 }
             }
         }
+        if filter.wants(CheckId::TrackerCredential) {
+            for tracker in &self.cfg.trackers {
+                let id = tracker.id.as_str();
+                let provider = tracker.provider.as_str();
+                planned.push(Planned {
+                    id: CheckId::TrackerCredential,
+                    subject: Subject::integration(id),
+                    run: async move {
+                        vec![match self.ports.tracker.check_health(id).await {
+                            Ok(health) => eval::tracker_credential(
+                                provider,
+                                health.workspace.as_deref(),
+                                health.projects,
+                            ),
+                            Err(e) => {
+                                eval::tracker_credential_failure(provider, &e.code, &e.params)
+                            }
+                        }]
+                    }
+                    .boxed(),
+                });
+            }
+        }
         if filter.wants(CheckId::ScmRepoAccess) {
             for repo in repos.iter().filter(|r| {
                 !self

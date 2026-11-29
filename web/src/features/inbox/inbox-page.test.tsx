@@ -589,28 +589,28 @@ describe("inbox badge", () => {
     renderApp("/");
     const approval = await card("Mark tasks as done");
     expect(
-      within(approval).getByRole("link", { name: "From issue #41" }),
+      within(approval).getByRole("link", { name: "From #41" }),
     ).toHaveAttribute("href", "https://github.com/acme/tasks/issues/41");
   });
 
   it("offers retry and dismiss on a failed intake and sends them to the intake", async () => {
     const { requests } = fakeApi(
       routes(() => [intakeItem], {
-        [`/api/v1/issue-intakes/${INTAKE_ID}/actions/retry`]: {
+        [`/api/v1/tracker-intakes/${INTAKE_ID}/actions/retry`]: {
           status: 202,
           body: {},
         },
-        [`/api/v1/issue-intakes/${INTAKE_ID}/actions/dismiss`]: { body: {} },
+        [`/api/v1/tracker-intakes/${INTAKE_ID}/actions/dismiss`]: { body: {} },
       }),
     );
     renderApp("/");
-    const failed = await card("Issue #41: Crash on start");
+    const failed = await card("#41: Crash on start");
     expect(
       within(failed).getByText(
-        /could not turn this issue into a spec \(draft_failed\)/,
+        /could not turn this tracker item into a spec \(draft_failed\)/,
       ),
     ).toBeInTheDocument();
-    expect(within(failed).getByText("Issue")).toBeInTheDocument();
+    expect(within(failed).getByText("Tracker")).toBeInTheDocument();
     await userEvent.click(
       within(failed).getByRole("button", { name: "Retry" }),
     );
@@ -634,9 +634,9 @@ describe("inbox badge", () => {
     );
     await waitFor(() => {
       expect(posts(requests).map((r) => [r.path, r.body])).toEqual([
-        [`/api/v1/issue-intakes/${INTAKE_ID}/actions/retry`, {}],
+        [`/api/v1/tracker-intakes/${INTAKE_ID}/actions/retry`, {}],
         [
-          `/api/v1/issue-intakes/${INTAKE_ID}/actions/dismiss`,
+          `/api/v1/tracker-intakes/${INTAKE_ID}/actions/dismiss`,
           { reason: "not ours" },
         ],
       ]);
@@ -646,7 +646,7 @@ describe("inbox badge", () => {
   it("offers only dismiss on an intake that has no retries left", async () => {
     fakeApi(routes(() => [exhaustedIntakeItem]));
     renderApp("/");
-    const failed = await card("Issue #41: Crash on start");
+    const failed = await card("#41: Crash on start");
     expect(
       within(failed).queryByRole("button", { name: "Retry" }),
     ).not.toBeInTheDocument();

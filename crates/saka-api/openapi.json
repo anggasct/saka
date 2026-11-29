@@ -1441,161 +1441,6 @@
         }
       }
     },
-    "/api/v1/issue-intakes/{intake_id}": {
-      "get": {
-        "tags": [
-          "issue-intakes"
-        ],
-        "operationId": "get_issue_intake",
-        "parameters": [
-          {
-            "name": "intake_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/IssueIntake"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/issue-intakes/{intake_id}/actions/dismiss": {
-      "post": {
-        "tags": [
-          "issue-intakes"
-        ],
-        "operationId": "dismiss_issue_intake",
-        "parameters": [
-          {
-            "name": "intake_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "description": "1 to 128 printable ASCII characters",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DismissIssueIntakeBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/IssueIntake"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/issue-intakes/{intake_id}/actions/retry": {
-      "post": {
-        "tags": [
-          "issue-intakes"
-        ],
-        "operationId": "retry_issue_intake",
-        "parameters": [
-          {
-            "name": "intake_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "description": "1 to 128 printable ASCII characters",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RetryIssueIntakeBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/IssueIntake"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/meta": {
       "get": {
         "tags": [
@@ -3050,137 +2895,6 @@
         }
       }
     },
-    "/api/v1/projects/{project_id}/issue-intakes": {
-      "get": {
-        "tags": [
-          "issue-intakes"
-        ],
-        "operationId": "list_issue_intakes",
-        "parameters": [
-          {
-            "name": "project_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "state",
-            "in": "query",
-            "description": "One or more of `accepted, drafting, awaiting_approval, approved, in_progress, done, dismissed, closed, failed`, comma-separated.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "minimum": 0
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Page_IssueIntake"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "issue-intakes"
-        ],
-        "operationId": "create_issue_intake",
-        "parameters": [
-          {
-            "name": "project_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "description": "1 to 128 printable ASCII characters",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateIssueIntakeBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/IssueIntake"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "502": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/projects/{project_id}/permission-rules": {
       "get": {
         "tags": [
@@ -3854,6 +3568,146 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Spec"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/tracker-intakes": {
+      "get": {
+        "tags": [
+          "tracker-intakes"
+        ],
+        "operationId": "list_tracker_intakes",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "One or more of `accepted, drafting, awaiting_decision, awaiting_approval, approved, in_progress, in_review, done, dismissed, closed, failed`, comma-separated.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "integration_id",
+            "in": "query",
+            "description": "Optional tracker integration id filter.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_TrackerIntake"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "tracker-intakes"
+        ],
+        "operationId": "create_tracker_intake",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 128 printable ASCII characters",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTrackerIntakeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackerIntake"
                 }
               }
             }
@@ -5232,6 +5086,161 @@
         }
       }
     },
+    "/api/v1/tracker-intakes/{intake_id}": {
+      "get": {
+        "tags": [
+          "tracker-intakes"
+        ],
+        "operationId": "get_tracker_intake",
+        "parameters": [
+          {
+            "name": "intake_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackerIntake"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tracker-intakes/{intake_id}/actions/dismiss": {
+      "post": {
+        "tags": [
+          "tracker-intakes"
+        ],
+        "operationId": "dismiss_tracker_intake",
+        "parameters": [
+          {
+            "name": "intake_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 128 printable ASCII characters",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DismissTrackerIntakeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackerIntake"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tracker-intakes/{intake_id}/actions/retry": {
+      "post": {
+        "tags": [
+          "tracker-intakes"
+        ],
+        "operationId": "retry_tracker_intake",
+        "parameters": [
+          {
+            "name": "intake_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "1 to 128 printable ASCII characters",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryTrackerIntakeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackerIntake"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/usage-records": {
       "get": {
         "tags": [
@@ -6351,6 +6360,56 @@
         }
       }
     },
+    "/hooks/tracker/{integration_id}": {
+      "post": {
+        "tags": [
+          "hooks"
+        ],
+        "operationId": "receive_tracker",
+        "parameters": [
+          {
+            "name": "integration_id",
+            "in": "path",
+            "description": "The configured tracker integration id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The raw webhook body from the tracker",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookAccepted"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/metrics": {
       "get": {
         "tags": [
@@ -7169,28 +7228,6 @@
           }
         }
       },
-      "CreateIssueIntakeBody": {
-        "type": "object",
-        "required": [
-          "number"
-        ],
-        "properties": {
-          "number": {
-            "type": "integer",
-            "format": "int64",
-            "description": "The issue number in the repo (GitHub issue number, GitLab issue iid). A pull request number is refused.",
-            "minimum": 0
-          },
-          "repo": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The repo binding name in `saka.toml`; required when the project has more than one repo."
-          }
-        },
-        "additionalProperties": false
-      },
       "CreateSpecDraftBody": {
         "type": "object",
         "required": [
@@ -7242,6 +7279,33 @@
               "null"
             ],
             "description": "`new` (default), `revise`, or `none`: `revise` needs `path` to exist on the base branch; `none` requires `mode = session` and no `path` or `kind`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateTrackerIntakeBody": {
+        "type": "object",
+        "required": [
+          "external_id"
+        ],
+        "properties": {
+          "container_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional container id or repo binding name; required when using `[workflow.issue]` with multiple repos."
+          },
+          "external_id": {
+            "type": "string",
+            "description": "The native item identifier in the tracker (for example a Plane work-item UUID or GitHub/GitLab issue number)."
+          },
+          "integration_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional tracker integration id; defaults to the project's `[workflow.tracker]` or bound repo integration."
           }
         },
         "additionalProperties": false
@@ -8060,7 +8124,7 @@
           }
         }
       },
-      "DismissIssueIntakeBody": {
+      "DismissTrackerIntakeBody": {
         "type": "object",
         "properties": {
           "reason": {
@@ -8068,7 +8132,7 @@
               "string",
               "null"
             ],
-            "description": "At most 500 characters; posted on the issue with the \"not planned\" comment."
+            "description": "At most 500 characters; posted on the tracker item with the dismissed comment."
           }
         },
         "additionalProperties": false
@@ -9573,189 +9637,6 @@
           }
         }
       },
-      "IssueIntake": {
-        "type": "object",
-        "required": [
-          "id",
-          "project_id",
-          "repo",
-          "issue",
-          "state",
-          "lane",
-          "kind",
-          "cause",
-          "actor",
-          "retries",
-          "created_at",
-          "updated_at"
-        ],
-        "properties": {
-          "actor": {
-            "type": "string",
-            "description": "The login of the user with write access, or the operator, who started it."
-          },
-          "cause": {
-            "type": "string",
-            "description": "`label | comment | author | operator`: what started the intake."
-          },
-          "created_at": {
-            "type": "string"
-          },
-          "draft": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/IssueIntakeDraft",
-                "description": "The architect draft of the `draft` lane; `null` on the `bugfix` lane."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "failure": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Failure",
-                "description": "`{code, params}` while `failed`."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "issue": {
-            "$ref": "#/components/schemas/IssueIntakeIssue"
-          },
-          "kind": {
-            "type": "string",
-            "description": "`feature | bugfix | refactor | chore | security_patch`"
-          },
-          "lane": {
-            "type": "string",
-            "description": "`bugfix` (a quick spec from the issue) or `draft` (the architect writes the spec)."
-          },
-          "project_id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "repo": {
-            "$ref": "#/components/schemas/IssueIntakeRepo"
-          },
-          "retries": {
-            "type": "integer",
-            "format": "int32",
-            "description": "Manual retries so far, at most 3.",
-            "minimum": 0
-          },
-          "spec": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/IssueIntakeSpec",
-                "description": "The spec the intake produced; `null` until one exists."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "state": {
-            "type": "string",
-            "description": "`accepted | drafting | awaiting_approval | approved | in_progress | done | dismissed | closed | failed`"
-          },
-          "updated_at": {
-            "type": "string"
-          }
-        }
-      },
-      "IssueIntakeDraft": {
-        "type": "object",
-        "required": [
-          "id",
-          "state"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "state": {
-            "type": "string",
-            "description": "The draft state, as in `SpecDraft.state`."
-          }
-        }
-      },
-      "IssueIntakeIssue": {
-        "type": "object",
-        "required": [
-          "number",
-          "url",
-          "title",
-          "author"
-        ],
-        "properties": {
-          "author": {
-            "type": "string"
-          },
-          "number": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "title": {
-            "type": "string",
-            "description": "One line, at most 120 characters, control characters removed."
-          },
-          "url": {
-            "type": "string"
-          }
-        }
-      },
-      "IssueIntakeRepo": {
-        "type": "object",
-        "required": [
-          "id",
-          "name",
-          "full_name"
-        ],
-        "properties": {
-          "full_name": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "name": {
-            "type": "string",
-            "description": "The binding name in `saka.toml`."
-          }
-        }
-      },
-      "IssueIntakeSpec": {
-        "type": "object",
-        "required": [
-          "id",
-          "path",
-          "state"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "path": {
-            "type": "string"
-          },
-          "state": {
-            "type": "string",
-            "description": "`draft | ready | approved | shipped | withdrawn`"
-          }
-        }
-      },
       "IssueWorkflow": {
         "type": "object",
         "required": [
@@ -10753,122 +10634,6 @@
           }
         }
       },
-      "Page_IssueIntake": {
-        "type": "object",
-        "description": "A list page.",
-        "required": [
-          "items"
-        ],
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": [
-                "id",
-                "project_id",
-                "repo",
-                "issue",
-                "state",
-                "lane",
-                "kind",
-                "cause",
-                "actor",
-                "retries",
-                "created_at",
-                "updated_at"
-              ],
-              "properties": {
-                "actor": {
-                  "type": "string",
-                  "description": "The login of the user with write access, or the operator, who started it."
-                },
-                "cause": {
-                  "type": "string",
-                  "description": "`label | comment | author | operator`: what started the intake."
-                },
-                "created_at": {
-                  "type": "string"
-                },
-                "draft": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/IssueIntakeDraft",
-                      "description": "The architect draft of the `draft` lane; `null` on the `bugfix` lane."
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "failure": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/Failure",
-                      "description": "`{code, params}` while `failed`."
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "id": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "issue": {
-                  "$ref": "#/components/schemas/IssueIntakeIssue"
-                },
-                "kind": {
-                  "type": "string",
-                  "description": "`feature | bugfix | refactor | chore | security_patch`"
-                },
-                "lane": {
-                  "type": "string",
-                  "description": "`bugfix` (a quick spec from the issue) or `draft` (the architect writes the spec)."
-                },
-                "project_id": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "repo": {
-                  "$ref": "#/components/schemas/IssueIntakeRepo"
-                },
-                "retries": {
-                  "type": "integer",
-                  "format": "int32",
-                  "description": "Manual retries so far, at most 3.",
-                  "minimum": 0
-                },
-                "spec": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/IssueIntakeSpec",
-                      "description": "The spec the intake produced; `null` until one exists."
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "state": {
-                  "type": "string",
-                  "description": "`accepted | drafting | awaiting_approval | approved | in_progress | done | dismissed | closed | failed`"
-                },
-                "updated_at": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "next_cursor": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      },
       "Page_PermissionRequest": {
         "type": "object",
         "description": "A list page.",
@@ -11468,6 +11233,156 @@
                     "$ref": "#/components/schemas/WaitingOn"
                   },
                   "description": "Only while `queued`: an architect slot or an agent account window. Empty in action responses."
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Page_TrackerIntake": {
+        "type": "object",
+        "description": "A list page.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "project_id",
+                "integration_id",
+                "provider",
+                "container_id",
+                "item",
+                "state",
+                "lane",
+                "kind",
+                "cause",
+                "actor",
+                "decision_mirrors",
+                "retries",
+                "created_at",
+                "updated_at"
+              ],
+              "properties": {
+                "actor": {
+                  "type": "string",
+                  "description": "The actor with write access, or the operator, who started it."
+                },
+                "cause": {
+                  "type": "string",
+                  "description": "`state | label | comment | author | operator`: what started the intake."
+                },
+                "container_id": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "decision_mirrors": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TrackerDecisionMirror"
+                  },
+                  "description": "Decision requests mirrored to comments on this tracker item."
+                },
+                "draft": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/TrackerIntakeDraft",
+                      "description": "The architect draft of the `draft` lane; `null` on the `bugfix` lane."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "failure": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Failure",
+                      "description": "`{code, params}` while `failed`."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "integration_id": {
+                  "type": "string"
+                },
+                "item": {
+                  "$ref": "#/components/schemas/TrackerIntakeItem"
+                },
+                "kind": {
+                  "type": "string",
+                  "description": "`feature | bugfix | refactor | chore | security_patch`"
+                },
+                "lane": {
+                  "type": "string",
+                  "description": "`bugfix` (a quick spec from the item) or `draft` (the architect writes the spec)."
+                },
+                "project_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "repo": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/TrackerIntakeRepo",
+                      "description": "Present for SCM-issue intakes tied to a bound repository; `null` for external trackers."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "retries": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Manual retries so far, at most 3.",
+                  "minimum": 0
+                },
+                "spec": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/TrackerIntakeSpec",
+                      "description": "The spec the intake produced; `null` until one exists."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "type": "string",
+                  "description": "`accepted | drafting | awaiting_decision | awaiting_approval | approved | in_progress | in_review | done | dismissed | closed | failed`"
+                },
+                "synced_state": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Last tracker state name pushed by Saka via `state_map`; `null` if never synced."
+                },
+                "updated_at": {
+                  "type": "string"
                 }
               }
             }
@@ -13181,10 +13096,6 @@
         },
         "additionalProperties": false
       },
-      "RetryIssueIntakeBody": {
-        "type": "object",
-        "additionalProperties": false
-      },
       "RetrySpecDraftBody": {
         "type": "object",
         "required": [
@@ -13203,6 +13114,10 @@
             "description": "1 to 500 characters."
           }
         },
+        "additionalProperties": false
+      },
+      "RetryTrackerIntakeBody": {
+        "type": "object",
         "additionalProperties": false
       },
       "ReturnBody": {
@@ -15169,6 +15084,375 @@
           }
         }
       },
+      "TrackerDecisionMirror": {
+        "type": "object",
+        "required": [
+          "decision_id",
+          "token"
+        ],
+        "properties": {
+          "answered_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decision_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "posted_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "posted_comment_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reply_actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "token": {
+            "type": "string",
+            "description": "Decision mirror token such as `D-7K3M9Q`."
+          }
+        }
+      },
+      "TrackerIntake": {
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "integration_id",
+          "provider",
+          "container_id",
+          "item",
+          "state",
+          "lane",
+          "kind",
+          "cause",
+          "actor",
+          "decision_mirrors",
+          "retries",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "The actor with write access, or the operator, who started it."
+          },
+          "cause": {
+            "type": "string",
+            "description": "`state | label | comment | author | operator`: what started the intake."
+          },
+          "container_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "decision_mirrors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackerDecisionMirror"
+            },
+            "description": "Decision requests mirrored to comments on this tracker item."
+          },
+          "draft": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TrackerIntakeDraft",
+                "description": "The architect draft of the `draft` lane; `null` on the `bugfix` lane."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failure": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Failure",
+                "description": "`{code, params}` while `failed`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "integration_id": {
+            "type": "string"
+          },
+          "item": {
+            "$ref": "#/components/schemas/TrackerIntakeItem"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`feature | bugfix | refactor | chore | security_patch`"
+          },
+          "lane": {
+            "type": "string",
+            "description": "`bugfix` (a quick spec from the item) or `draft` (the architect writes the spec)."
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "repo": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TrackerIntakeRepo",
+                "description": "Present for SCM-issue intakes tied to a bound repository; `null` for external trackers."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retries": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Manual retries so far, at most 3.",
+            "minimum": 0
+          },
+          "spec": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TrackerIntakeSpec",
+                "description": "The spec the intake produced; `null` until one exists."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "description": "`accepted | drafting | awaiting_decision | awaiting_approval | approved | in_progress | in_review | done | dismissed | closed | failed`"
+          },
+          "synced_state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Last tracker state name pushed by Saka via `state_map`; `null` if never synced."
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        }
+      },
+      "TrackerIntakeDraft": {
+        "type": "object",
+        "required": [
+          "id",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "description": "The draft state, as in `SpecDraft.state`."
+          }
+        }
+      },
+      "TrackerIntakeItem": {
+        "type": "object",
+        "required": [
+          "external_id",
+          "display_key",
+          "url",
+          "title",
+          "author"
+        ],
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "display_key": {
+            "type": "string",
+            "description": "Human-readable tracker key such as `APP-12` or `#42`."
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "description": "One line, at most 120 characters, control characters removed and secrets redacted."
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "TrackerIntakeRepo": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "full_name"
+        ],
+        "properties": {
+          "full_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "The binding name in `saka.toml`."
+          }
+        }
+      },
+      "TrackerIntakeSpec": {
+        "type": "object",
+        "required": [
+          "id",
+          "path",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "path": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "`draft | ready | approved | shipped | withdrawn`"
+          }
+        }
+      },
+      "TrackerWorkflow": {
+        "type": "object",
+        "required": [
+          "integration_id",
+          "container_id",
+          "trigger",
+          "trigger_label",
+          "labels",
+          "exclude_labels",
+          "kind_labels",
+          "default_kind",
+          "include_confidential",
+          "max_open",
+          "allowed_actors",
+          "state_map"
+        ],
+        "properties": {
+          "allowed_actors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional allow-list of tracker actor identifiers permitted to trigger intake or reply to decisions."
+          },
+          "bugfix": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IssueBugfixCommands",
+                "description": "The commands of the light bugfix lane; `null` sends bugfix items through the architect."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "container_id": {
+            "type": "string",
+            "description": "Project or container identifier in the tracker."
+          },
+          "default_kind": {
+            "type": "string",
+            "description": "The kind of an item with no kind label."
+          },
+          "exclude_labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "An item carrying any of these labels is skipped."
+          },
+          "include_confidential": {
+            "type": "boolean",
+            "description": "Whether confidential items are taken."
+          },
+          "integration_id": {
+            "type": "string",
+            "description": "Configured `[[tracker]]` or `[[scm]]` integration id."
+          },
+          "kind_labels": {
+            "type": "object",
+            "description": "Label (lower case) to work kind (`feature | bugfix | refactor | chore | security_patch`).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "An item is a candidate only when it carries all of these labels; empty requires none."
+          },
+          "max_open": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many intakes that wait for approval a project holds at most (`1..=100`).",
+            "minimum": 0
+          },
+          "state_map": {
+            "type": "object",
+            "description": "Map of Saka intake state (`drafting`, `awaiting_decision`, `awaiting_approval`, `in_progress`, `in_review`, `done`, `dismissed`) to native tracker state name.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "trigger": {
+            "type": "string",
+            "description": "`state | label | auto`"
+          },
+          "trigger_label": {
+            "type": "string",
+            "description": "The label a user with write access sets to start an intake when `trigger = \"label\"`."
+          },
+          "trigger_state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tracker state name that starts an intake when `trigger = \"state\"`."
+          }
+        }
+      },
       "UsageRecord": {
         "type": "object",
         "required": [
@@ -15496,6 +15780,29 @@
             }
           }
         ]
+      },
+      "WebhookAccepted": {
+        "type": "object",
+        "required": [
+          "delivery_id",
+          "outcome",
+          "change_requests"
+        ],
+        "properties": {
+          "change_requests": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Change requests refreshed by this delivery; for `duplicate`, the count from the first receipt.",
+            "minimum": 0
+          },
+          "delivery_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`refreshed`, `ignored`, or `duplicate`."
+          }
+        }
       },
       "WorkItem": {
         "type": "object",
@@ -16142,6 +16449,17 @@
               "$ref": "#/components/schemas/WorkflowStage"
             },
             "description": "The stages in pipeline order, each with its trigger."
+          },
+          "tracker": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TrackerWorkflow",
+                "description": "The entry point for work tracker items turned into specs; `null` when the file has no `[workflow.tracker]`."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -16296,7 +16614,7 @@
       "name": "spec-drafts"
     },
     {
-      "name": "issue-intakes"
+      "name": "tracker-intakes"
     },
     {
       "name": "system"

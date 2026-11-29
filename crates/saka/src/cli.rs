@@ -1761,18 +1761,26 @@ impl Client {
         ExitCode::SUCCESS
     }
 
-    pub async fn issue_list(&self, project: &str, state: Option<&str>) -> ExitCode {
+    pub async fn tracker_list(
+        &self,
+        project: &str,
+        state: Option<&str>,
+        integration: Option<&str>,
+    ) -> ExitCode {
         let id = match self.project_id(project).await {
             Ok(id) => id,
             Err(code) => return code,
         };
-        let filter = state.map(|s| format!("&state={s}")).unwrap_or_default();
+        let state_q = state.map(|s| format!("&state={s}")).unwrap_or_default();
+        let integration_q = integration
+            .map(|i| format!("&integration_id={i}"))
+            .unwrap_or_default();
         let mut items: Vec<Value> = Vec::new();
         let mut cursor = String::new();
         loop {
             let a = match self
                 .get(&format!(
-                    "/api/v1/projects/{id}/issue-intakes?limit=200&cursor={cursor}{filter}"
+                    "/api/v1/projects/{id}/tracker-intakes?limit=200&cursor={cursor}{state_q}{integration_q}"
                 ))
                 .await
             {
@@ -1796,15 +1804,25 @@ impl Client {
         ExitCode::SUCCESS
     }
 
-    pub async fn issue_intake(&self, project: &str, number: u64, repo: Option<&str>) -> ExitCode {
+    pub async fn tracker_intake(
+        &self,
+        project: &str,
+        external_id: &str,
+        integration: Option<&str>,
+        container: Option<&str>,
+    ) -> ExitCode {
         let id = match self.project_id(project).await {
             Ok(id) => id,
             Err(code) => return code,
         };
         match self
             .post(
-                &format!("/api/v1/projects/{id}/issue-intakes"),
-                &json!({ "number": number, "repo": repo }),
+                &format!("/api/v1/projects/{id}/tracker-intakes"),
+                &json!({
+                    "integration_id": integration,
+                    "container_id": container,
+                    "external_id": external_id,
+                }),
                 None,
             )
             .await
@@ -1814,10 +1832,10 @@ impl Client {
         }
     }
 
-    pub async fn issue_dismiss(&self, id: &str, reason: Option<String>) -> ExitCode {
+    pub async fn tracker_dismiss(&self, id: &str, reason: Option<String>) -> ExitCode {
         match self
             .post(
-                &format!("/api/v1/issue-intakes/{id}/actions/dismiss"),
+                &format!("/api/v1/tracker-intakes/{id}/actions/dismiss"),
                 &json!({ "reason": reason }),
                 None,
             )
@@ -1828,10 +1846,10 @@ impl Client {
         }
     }
 
-    pub async fn issue_retry(&self, id: &str) -> ExitCode {
+    pub async fn tracker_retry(&self, id: &str) -> ExitCode {
         match self
             .post(
-                &format!("/api/v1/issue-intakes/{id}/actions/retry"),
+                &format!("/api/v1/tracker-intakes/{id}/actions/retry"),
                 &json!({}),
                 None,
             )
@@ -2225,14 +2243,18 @@ fn incident_detail(i: &Value) -> String {
 }
 
 fn intake_line(i: &Value) -> String {
+    let key = text(&i["item"]["display_key"]);
+    let synced = i["synced_state"]
+        .as_str()
+        .map(|s| format!(" [{s}]"))
+        .unwrap_or_default();
     format!(
-        "{}  #{}  {}  {} {}  {}",
+        "{}  {key}  {}{synced}  {} {}  {}",
         text(&i["id"]),
-        text(&i["issue"]["number"]),
         text(&i["state"]),
         text(&i["kind"]),
         text(&i["lane"]),
-        text(&i["issue"]["title"])
+        text(&i["item"]["title"])
     )
 }
 

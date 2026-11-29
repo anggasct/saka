@@ -4,7 +4,8 @@ import { api, unwrap } from "@/api/client";
 import { QUERY_ROOTS } from "@/api/events";
 import type { components } from "@/api/schema";
 
-export type IssueIntake = components["schemas"]["IssueIntake"];
+export type TrackerIntake = components["schemas"]["TrackerIntake"];
+export type IssueIntake = TrackerIntake;
 
 const LIMIT = 200;
 
@@ -18,7 +19,7 @@ export function useIssueIntakes(projectId: string, enabled: boolean) {
     enabled,
     queryFn: async ({ signal }) =>
       unwrap(
-        await api.GET("/api/v1/projects/{project_id}/issue-intakes", {
+        await api.GET("/api/v1/projects/{project_id}/tracker-intakes", {
           params: {
             path: { project_id: projectId },
             query: { limit: LIMIT },
@@ -29,13 +30,17 @@ export function useIssueIntakes(projectId: string, enabled: boolean) {
   });
 }
 
-export async function createIssueIntake(
+export async function createTrackerIntake(
   projectId: string,
-  body: { number: number; repo: string | null },
+  body: {
+    integration_id?: string | null;
+    container_id?: string | null;
+    external_id: string;
+  },
   idempotencyKey: string,
-): Promise<IssueIntake> {
+): Promise<TrackerIntake> {
   return unwrap(
-    await api.POST("/api/v1/projects/{project_id}/issue-intakes", {
+    await api.POST("/api/v1/projects/{project_id}/tracker-intakes", {
       params: {
         path: { project_id: projectId },
         header: { "Idempotency-Key": idempotencyKey },
@@ -51,7 +56,7 @@ export async function dismissIssueIntake(
   idempotencyKey: string,
 ): Promise<void> {
   unwrap(
-    await api.POST("/api/v1/issue-intakes/{intake_id}/actions/dismiss", {
+    await api.POST("/api/v1/tracker-intakes/{intake_id}/actions/dismiss", {
       params: {
         path: { intake_id: intakeId },
         header: { "Idempotency-Key": idempotencyKey },
@@ -66,7 +71,7 @@ export async function retryIssueIntake(
   idempotencyKey: string,
 ): Promise<void> {
   unwrap(
-    await api.POST("/api/v1/issue-intakes/{intake_id}/actions/retry", {
+    await api.POST("/api/v1/tracker-intakes/{intake_id}/actions/retry", {
       params: {
         path: { intake_id: intakeId },
         header: { "Idempotency-Key": idempotencyKey },

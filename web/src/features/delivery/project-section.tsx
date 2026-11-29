@@ -87,7 +87,8 @@ export function ProjectSection({
           {specs.length === 0 &&
             outside.length === 0 &&
             reverts.length === 0 &&
-            project.workflow.issue == null && (
+            project.workflow.issue == null &&
+            project.workflow.tracker == null && (
               <p className="border-t border-border p-4 text-sm text-muted-foreground">
                 {t("delivery.noSpecs")}
               </p>

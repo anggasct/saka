@@ -119,6 +119,8 @@ pub(super) struct Issues {
     tracker_roles: HashMap<(String, String, String), i64>,
     tracker_sync_down: bool,
     tracker_attach_calls: u32,
+    tracker_health: HashMap<String, PortResult<saka_ports::TrackerHealth>>,
+    tracker_webhook_secrets: HashMap<String, Vec<u8>>,
 }
 
 impl Default for Issues {
@@ -142,6 +144,8 @@ impl Default for Issues {
             tracker_roles: HashMap::new(),
             tracker_sync_down: false,
             tracker_attach_calls: 0,
+            tracker_health: HashMap::new(),
+            tracker_webhook_secrets: HashMap::new(),
         }
     }
 }
@@ -541,6 +545,31 @@ impl FakeWorld {
 
     pub fn tracker_attach_calls(&self) -> u32 {
         self.state().issues.tracker_attach_calls
+    }
+
+    pub fn set_tracker_health(
+        &self,
+        integration_id: &str,
+        result: PortResult<saka_ports::TrackerHealth>,
+    ) {
+        self.state()
+            .issues
+            .tracker_health
+            .insert(integration_id.to_string(), result);
+    }
+
+    pub fn set_tracker_webhook_secret(&self, integration_id: &str, secret: Option<&[u8]>) {
+        let mut s = self.state();
+        match secret {
+            Some(bytes) => {
+                s.issues
+                    .tracker_webhook_secrets
+                    .insert(integration_id.to_string(), bytes.to_vec());
+            }
+            None => {
+                s.issues.tracker_webhook_secrets.remove(integration_id);
+            }
+        }
     }
 }
 
@@ -1024,6 +1053,17 @@ impl WorkTracker for FakeWorld {
     }
 
     fn webhook_configured(&self, integration_id: &str) -> PortResult<bool> {
+        let s = self.state();
+        if s.issues
+            .tracker_webhook_secrets
+            .contains_key(integration_id)
+        {
+            return Ok(true);
+        }
+        if s.issues.tracker_caps.contains_key(integration_id) {
+            return Ok(false);
+        }
+        drop(s);
         Scm::webhook_configured(self, integration_id)
     }
 
@@ -1033,6 +1073,72 @@ impl WorkTracker for FakeWorld {
         headers: &[(String, String)],
         body: &[u8],
     ) -> PortResult<TrackerWebhookDelivery> {
+        let (secret, is_tracker) = {
+            let s = self.state();
+            (
+                s.issues
+                    .tracker_webhook_secrets
+                    .get(integration_id)
+                    .cloned(),
+                s.issues.tracker_caps.contains_key(integration_id),
+            )
+        };
+        if let Some(secret) = secret {
+            let header = |name: &str| {
+                headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v.as_str())
+            };
+            let provided = header("x-plane-signature-256")
+                .map(|s| s.strip_prefix("sha256=").unwrap_or(s).trim())
+                .unwrap_or("");
+            let expected = super::fake_signature(&secret, body);
+            if provided != expected {
+                return Err(PortError::permanent("webhook_signature_invalid", json!({})));
+            }
+            let delivery_id = header("x-plane-delivery")
+                .filter(|d| {
+                    !d.is_empty() && d.len() <= 64 && d.bytes().all(|b| (0x21..=0x7E).contains(&b))
+                })
+                .ok_or_else(|| {
+                    PortError::permanent(
+                        "webhook_malformed",
+                        json!({ "field": "X-Plane-Delivery" }),
+                    )
+                })?
+                .to_string();
+            let payload: serde_json::Value = serde_json::from_slice(body).map_err(|_| {
+                PortError::permanent("webhook_malformed", json!({ "field": "body" }))
+            })?;
+            let event = payload["event"]
+                .as_str()
+                .ok_or_else(|| {
+                    PortError::permanent("webhook_malformed", json!({ "field": "event" }))
+                })?
+                .to_string();
+            let action = payload["action"].as_str().map(String::from);
+            let container_id = payload["data"]["project"]
+                .as_str()
+                .or_else(|| payload["data"]["project_id"].as_str())
+                .map(String::from);
+            let external_id = payload["data"]["id"].as_str().map(String::from);
+            let triggers_scan = matches!(
+                event.as_str(),
+                "issue" | "issue_comment" | "work_item" | "work_item_comment"
+            );
+            return Ok(TrackerWebhookDelivery {
+                delivery_id,
+                event,
+                action,
+                container_id,
+                external_id,
+                triggers_scan,
+            });
+        }
+        if is_tracker {
+            return Err(PortError::permanent("webhook_not_configured", json!({})));
+        }
         let delivery = Scm::parse_webhook(self, integration_id, headers, body)?;
         Ok(TrackerWebhookDelivery {
             delivery_id: delivery.delivery_id,
@@ -1041,6 +1147,17 @@ impl WorkTracker for FakeWorld {
             container_id: delivery.repo_full_name,
             external_id: None,
             triggers_scan: delivery.targets.contains(&WebhookTarget::IssueIntake),
+        })
+    }
+
+    async fn check_health(&self, integration_id: &str) -> PortResult<saka_ports::TrackerHealth> {
+        let s = self.state();
+        if let Some(res) = s.issues.tracker_health.get(integration_id) {
+            return res.clone();
+        }
+        Ok(saka_ports::TrackerHealth {
+            workspace: Some("acme".into()),
+            projects: Some(1),
         })
     }
 }

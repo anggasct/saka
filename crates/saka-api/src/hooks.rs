@@ -22,6 +22,7 @@ const REQUEST_LIMIT: Duration = Duration::from_secs(10);
 pub fn hooks_router(state: AppState) -> Router {
     Router::new()
         .route("/hooks/incident/{source}", post(receive_incident))
+        .route("/hooks/tracker/{integration_id}", post(receive_tracker))
         .route("/hooks/{integration_id}", post(receive))
         .fallback(not_found)
         .with_state(state)
@@ -33,8 +34,8 @@ async fn not_found() -> Response {
 
 fn refusal(e: &PortError) -> ApiError {
     match e.code.as_str() {
-        "scm_integration_unknown" => ApiError::not_found(),
-        "webhook_not_configured" => {
+        "scm_integration_unknown" | "tracker_integration_unknown" => ApiError::not_found(),
+        "webhook_not_configured" | "tracker_capability_unsupported" => {
             ApiError::new(StatusCode::NOT_FOUND, "webhook_not_configured", json!({}))
         }
         "webhook_signature_invalid" => ApiError::new(
@@ -127,6 +128,93 @@ async fn handle(
                 outcome = accepted.outcome.as_str(),
                 change_requests = accepted.change_requests,
                 "scm.webhook.received"
+            );
+            ok(
+                StatusCode::ACCEPTED,
+                &dto::WebhookAccepted::from_accepted(&accepted),
+            )
+        }
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+#[utoipa::path(
+    post, path = "/hooks/tracker/{integration_id}", tag = "hooks",
+    params(("integration_id" = String, Path, description = "The configured tracker integration id")),
+    request_body(content = String, content_type = "application/json", description = "The raw webhook body from the tracker"),
+    responses(
+        (status = 202, body = dto::WebhookAccepted),
+        (status = "4XX", body = dto::Problem, content_type = "application/problem+json")
+    )
+)]
+pub async fn receive_tracker(
+    State(state): State<AppState>,
+    Path(integration_id): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    match tokio::time::timeout(
+        REQUEST_LIMIT,
+        handle_tracker(&state, &integration_id, headers, body),
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(_) => reject(
+            &state,
+            &integration_id,
+            ApiError::new(StatusCode::REQUEST_TIMEOUT, "request_timeout", json!({})),
+        ),
+    }
+}
+
+async fn handle_tracker(
+    state: &AppState,
+    integration_id: &str,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let engine = match state.engine() {
+        Ok(e) => e.clone(),
+        Err(e) => return e.into_response(),
+    };
+    match engine.tracker_webhook_configured(integration_id) {
+        Ok(true) => {}
+        Ok(false) => {
+            let e = PortError::permanent("webhook_not_configured", json!({}));
+            return reject(state, integration_id, refusal(&e));
+        }
+        Err(e) => return reject(state, integration_id, refusal(&e)),
+    }
+    let Ok(bytes) = to_bytes(body, MAX_WEBHOOK_BYTES).await else {
+        return reject(
+            state,
+            integration_id,
+            ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                json!({}),
+            ),
+        );
+    };
+    let pairs: Vec<(String, String)> = headers
+        .iter()
+        .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
+        .collect();
+    let delivery = match engine.verify_tracker_webhook(integration_id, &pairs, &bytes) {
+        Ok(d) => d,
+        Err(e) => return reject(state, integration_id, refusal(&e)),
+    };
+    match engine.accept_tracker_webhook(integration_id, &delivery) {
+        Ok(accepted) => {
+            tracing::info!(
+                integration_id,
+                delivery_id = %delivery.delivery_id,
+                event = %delivery.event,
+                action = delivery.action.as_deref().unwrap_or(""),
+                outcome = accepted.outcome.as_str(),
+                scans = accepted.change_requests,
+                "tracker.webhook.received"
             );
             ok(
                 StatusCode::ACCEPTED,

@@ -242,3 +242,161 @@ fn webhook_logs_name_the_delivery_but_never_the_body_or_secret() {
         assert!(!text.contains(secret), "{secret} reached the logs");
     }
 }
+
+#[test]
+fn tracker_webhook_verifies_signature_before_parse_checks_delivery_id_dedups_and_schedules_scan() {
+    let mut workflow = saka_testkit::saka_toml(
+        "shop",
+        &[saka_testkit::repo_entry(
+            "shop",
+            saka_testkit::SHOP_REPO,
+            "",
+        )],
+    );
+    workflow.push_str(
+        "\n[workflow.tracker]\nintegration_id = \"plane\"\ncontainer_id = \"proj-uuid-1\"\ntrigger = \"state\"\ntrigger_state = \"Ready for Spec\"\n",
+    );
+    let mut cfg = SimConfig::default();
+    cfg.trackers.push(saka_engine::TrackerIntegration {
+        id: "plane".into(),
+        provider: "plane".into(),
+        allowed_actors: Vec::new(),
+        poll_interval_ms: 15_000,
+    });
+    let sim = Sim::multi_repo(
+        cfg,
+        &saka_testkit::Layout {
+            saka_toml: workflow,
+            ..saka_testkit::Layout::default()
+        },
+    );
+    sim.world.register_tracker(
+        "plane",
+        saka_ports::TrackerCapabilities {
+            state_trigger: true,
+            state_sync: true,
+            external_links: true,
+            decision_replies: true,
+            webhooks: true,
+            confidential_items: false,
+        },
+    );
+    let state = AppState::new(ApiConfig::new("0.1.0-test"));
+    state.set_engine(sim.engine());
+    let hooks = hooks_router(state);
+
+    let send = |path: &str, headers: &[(&str, &str)], body: &[u8]| -> (StatusCode, Value) {
+        let mut req = Request::post(path).header("content-type", "application/json");
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        sim.block_on(async {
+            let response = hooks
+                .clone()
+                .oneshot(req.body(Body::from(body.to_vec())).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            )
+        })
+    };
+
+    assert_eq!(
+        code(&send("/hooks/tracker/plane", &[], b"{}")),
+        (StatusCode::NOT_FOUND, "webhook_not_configured")
+    );
+
+    sim.world.set_tracker_webhook_secret("plane", Some(SECRET));
+
+    assert_eq!(
+        code(&send("/hooks/tracker/plane", &[], b"not-json")),
+        (StatusCode::UNAUTHORIZED, "webhook_signature_invalid")
+    );
+    assert_eq!(
+        code(&send(
+            "/hooks/tracker/plane",
+            &[("x-plane-signature-256", "bad-sig")],
+            b"not-json",
+        )),
+        (StatusCode::UNAUTHORIZED, "webhook_signature_invalid")
+    );
+
+    let payload = serde_json::to_vec(&json!({
+        "event": "issue",
+        "action": "updated",
+        "data": { "id": "wi-1", "project": "proj-uuid-1" }
+    }))
+    .unwrap();
+    let sig = fake_signature(SECRET, &payload);
+
+    let missing_delivery = send(
+        "/hooks/tracker/plane",
+        &[("x-plane-signature-256", &sig)],
+        &payload,
+    );
+    assert_eq!(
+        code(&missing_delivery),
+        (StatusCode::BAD_REQUEST, "malformed_json")
+    );
+    assert_eq!(missing_delivery.1["params"]["field"], "X-Plane-Delivery");
+
+    let long_id = "d".repeat(65);
+    let too_long = send(
+        "/hooks/tracker/plane",
+        &[
+            ("x-plane-signature-256", &sig),
+            ("x-plane-delivery", &long_id),
+        ],
+        &payload,
+    );
+    assert_eq!(code(&too_long), (StatusCode::BAD_REQUEST, "malformed_json"));
+    assert_eq!(too_long.1["params"]["field"], "X-Plane-Delivery");
+
+    let ok = send(
+        "/hooks/tracker/plane",
+        &[
+            ("x-plane-signature-256", &sig),
+            ("x-plane-delivery", "del-plane-1"),
+        ],
+        &payload,
+    );
+    assert_eq!(ok.0, StatusCode::ACCEPTED, "{}", ok.1);
+    assert_eq!(ok.1["delivery_id"], "del-plane-1");
+    assert_eq!(ok.1["outcome"], "refreshed");
+    assert_eq!(ok.1["change_requests"], 1);
+
+    let dup = send(
+        "/hooks/tracker/plane",
+        &[
+            ("x-plane-signature-256", &sig),
+            ("x-plane-delivery", "del-plane-1"),
+        ],
+        &payload,
+    );
+    assert_eq!(dup.0, StatusCode::ACCEPTED, "{}", dup.1);
+    assert_eq!(dup.1["outcome"], "duplicate");
+
+    let (deliveries, scans): (i64, i64) = sim
+        .engine()
+        .store()
+        .read(|c| {
+            let d: i64 = c.query_row(
+                "SELECT COUNT(*) FROM webhook_delivery WHERE integration_id = 'plane' AND delivery_id = 'del-plane-1'",
+                [],
+                |r| r.get(0),
+            )?;
+            let j: i64 = c.query_row(
+                "SELECT COUNT(*) FROM job WHERE kind = 'tracker.scan'",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok((d, j))
+        })
+        .unwrap();
+    assert_eq!(deliveries, 1);
+    assert_eq!(scans, 1);
+}
