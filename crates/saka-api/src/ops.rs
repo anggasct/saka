@@ -354,6 +354,26 @@ pub async fn metrics(State(s): State<AppState>) -> Response {
         t.sample("saka_docs_changes_total", &[("outcome", outcome)], n);
     }
     t.family(
+        "saka_worktree_pool_hits_total",
+        "counter",
+        "Recycled warm worktree slot acquisitions, by repo.",
+    );
+    for (repo, n) in &m.worktree_pool_hits {
+        t.sample("saka_worktree_pool_hits_total", &[("repo", repo)], n);
+    }
+    t.family(
+        "saka_worktree_pool_misses_total",
+        "counter",
+        "Fresh worktree creations without warm slot reuse, by repo and reason.",
+    );
+    for (repo, reason, n) in &m.worktree_pool_misses {
+        t.sample(
+            "saka_worktree_pool_misses_total",
+            &[("repo", repo), ("reason", reason)],
+            n,
+        );
+    }
+    t.family(
         "saka_deployments_total",
         "counter",
         "Deployments that finished, by environment and outcome.",

@@ -483,6 +483,8 @@ pub fn mirror_key(tool: Tool) -> &'static str {
         Tool::Go => "toolchain.go_dl_url",
         Tool::Node => "toolchain.node_dist_url",
         Tool::Pnpm => "toolchain.npm_registry_url",
+        Tool::Rust => "toolchain.rustup_dist_url",
+        Tool::Python | Tool::Uv => "toolchain.uv_releases_url",
     }
 }
 

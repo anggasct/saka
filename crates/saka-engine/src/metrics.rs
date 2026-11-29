@@ -503,6 +503,8 @@ pub struct MetricsSnapshot {
     pub fix_exhausted: u64,
     pub regression_checks: Vec<(String, u64)>,
     pub intake_scan_seconds: SecondsHistogram,
+    pub worktree_pool_hits: Vec<(String, u64)>,
+    pub worktree_pool_misses: Vec<(String, String, u64)>,
 }
 
 pub(crate) enum DodVerification {
@@ -612,6 +614,7 @@ impl Engine {
                 saka_store::read::account_quotas(c)?,
             ))
         })?;
+        let pool = self.ports.env.worktree_pool_metrics();
         Ok(MetricsSnapshot {
             sessions_resumed: resumed,
             budget_exhausted: exhausted,
@@ -775,6 +778,8 @@ impl Engine {
                 .map(|(cause, _, n)| (cause, n))
                 .collect(),
             intake_scan_seconds: snapshot_of(&self.counters.intake_scan_seconds),
+            worktree_pool_hits: pool.hits,
+            worktree_pool_misses: pool.misses,
         })
     }
 

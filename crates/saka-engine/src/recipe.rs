@@ -29,6 +29,8 @@ const RESERVED_GO: &[&str] = &[
     "GOFLAGS",
     "GOROOT",
 ];
+const RESERVED_RUST: &[&str] = &["CARGO_HOME", "RUSTUP_HOME", "CARGO_TARGET_DIR"];
+const RESERVED_PYTHON: &[&str] = &["UV_CACHE_DIR", "PIP_CACHE_DIR"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Recipe {
@@ -129,6 +131,8 @@ pub fn name_ok(name: &str) -> bool {
 pub fn name_reserved(name: &str) -> bool {
     RESERVED_NAMES.contains(&name)
         || RESERVED_GO.contains(&name)
+        || RESERVED_RUST.contains(&name)
+        || RESERVED_PYTHON.contains(&name)
         || RESERVED_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
@@ -165,6 +169,9 @@ struct RawToolchain {
     go: Option<Spanned<String>>,
     node: Option<Spanned<String>>,
     pnpm: Option<Spanned<String>>,
+    rust: Option<Spanned<String>>,
+    python: Option<Spanned<String>>,
+    uv: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -392,7 +399,14 @@ pub fn parse(text: &str, max_ports: u16) -> Result<Recipe, Vec<Issue>> {
     let teardown = commands("teardown", raw.teardown, text, &mut issues);
     let mut toolchain = BTreeMap::new();
     if let Some(t) = raw.toolchain {
-        for (tool, version) in [(Tool::Go, t.go), (Tool::Node, t.node), (Tool::Pnpm, t.pnpm)] {
+        for (tool, version) in [
+            (Tool::Go, t.go),
+            (Tool::Node, t.node),
+            (Tool::Pnpm, t.pnpm),
+            (Tool::Rust, t.rust),
+            (Tool::Python, t.python),
+            (Tool::Uv, t.uv),
+        ] {
             let Some(version) = version else { continue };
             let start = version.span().start;
             let version = version.into_inner();
@@ -649,7 +663,7 @@ mod tests {
             first("[secrets]\nNPM_TOKEN = { to = [\"setup\"], file = true }\n").0,
             "field_unknown"
         );
-        assert_eq!(first("[toolchain]\nrust = \"1.99.1\"\n").0, "field_unknown");
+        assert_eq!(first("[toolchain]\nruby = \"3.4.0\"\n").0, "field_unknown");
         assert_eq!(first("[setup]\ncommand = [\"x\"]\n").0, "field_unknown");
     }
 
@@ -754,5 +768,55 @@ mod tests {
     fn broken_toml_is_reported_as_such() {
         assert_eq!(first("ports = \n").0, "toml_invalid");
         assert_eq!(first("ports = \"3\"\n").0, "field_invalid");
+    }
+
+    #[test]
+    fn rust_python_and_uv_toolchains_parse_and_round_trip() {
+        let recipe = parse(
+            "[toolchain]\nrust = \"1.99.1\"\npython = \"3.12.7\"\nuv = \"0.7.12\"\n",
+            10,
+        )
+        .unwrap();
+        assert_eq!(
+            recipe.toolchain.get(&Tool::Rust).map(String::as_str),
+            Some("1.99.1")
+        );
+        assert_eq!(
+            recipe.toolchain.get(&Tool::Python).map(String::as_str),
+            Some("3.12.7")
+        );
+        assert_eq!(
+            recipe.toolchain.get(&Tool::Uv).map(String::as_str),
+            Some("0.7.12")
+        );
+        assert_eq!(Recipe::from_json(&recipe.to_json()), recipe);
+    }
+
+    #[test]
+    fn rust_and_python_cache_env_vars_are_reserved_in_env_and_secrets() {
+        for name in [
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "CARGO_TARGET_DIR",
+            "UV_CACHE_DIR",
+            "PIP_CACHE_DIR",
+        ] {
+            let env_toml = format!("[env]\n{name} = \"/tmp/override\"\n");
+            assert_eq!(
+                first(&env_toml),
+                ("env_name_reserved", Some(format!("env.{name}")), Some(2)),
+                "{name}"
+            );
+            let secret_toml = format!("[secrets]\n{name} = {{}}\n");
+            assert_eq!(
+                first(&secret_toml),
+                (
+                    "secret_name_reserved",
+                    Some(format!("secrets.{name}")),
+                    Some(2)
+                ),
+                "{name}"
+            );
+        }
     }
 }

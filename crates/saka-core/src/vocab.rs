@@ -234,7 +234,7 @@ vocab!(InboxActionKind {
 vocab!(ScopeStage { Dev => "dev", Merge => "merge", Sync => "sync" });
 vocab!(ChangeRole { Code => "code", Docs => "docs" });
 vocab!(ScopeViolationReason { OutsideScope => "outside_scope", TooManyPaths => "too_many_paths" });
-vocab!(Tool { Go => "go", Node => "node", Pnpm => "pnpm" });
+vocab!(Tool { Go => "go", Node => "node", Pnpm => "pnpm", Rust => "rust", Python => "python", Uv => "uv" });
 vocab!(CheckId {
     CliConfig => "cli.config",
     ServerReachable => "server.reachable",

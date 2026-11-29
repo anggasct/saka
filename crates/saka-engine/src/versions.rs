@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::recipe::{self, RECIPE_PATH};
-use crate::toolchain::{self, Files, exact, version_file};
+use crate::toolchain::{self, Files};
 
 mod evidence;
 
@@ -188,7 +188,8 @@ impl VersionTool {
             VersionTool::Go => Some(Tool::Go),
             VersionTool::Node => Some(Tool::Node),
             VersionTool::Pnpm => Some(Tool::Pnpm),
-            VersionTool::Rust | VersionTool::Python => None,
+            VersionTool::Rust => Some(Tool::Rust),
+            VersionTool::Python => Some(Tool::Python),
         }
     }
 }
@@ -342,61 +343,19 @@ fn recipe_toolchain(files: &RepoFiles, tool: Tool) -> Option<String> {
         .cloned()
 }
 
-fn rust_channel(text: &str) -> Option<String> {
-    let doc: toml::Table = toml::from_str(text).ok()?;
-    doc.get("toolchain")?
-        .get("channel")?
-        .as_str()
-        .map(|c| c.trim().to_string())
-}
-
-fn rust_declaration(files: &RepoFiles) -> Option<(&'static str, String)> {
-    if let Some(channel) = files.text("rust-toolchain.toml").and_then(rust_channel) {
-        return Some(("rust_toolchain_toml", channel));
-    }
-    let legacy = files.text("rust-toolchain")?;
-    rust_channel(legacy)
-        .or_else(|| {
-            legacy
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .map(String::from)
-        })
-        .map(|value| ("rust_toolchain_file", value))
-}
-
-fn exact_numeric(raw: &str) -> Option<String> {
-    let value = raw.trim();
-    exact(value).then(|| value.to_string())
-}
-
 fn declaration(tool: VersionTool, files: &RepoFiles) -> Option<Declaration> {
-    if let Some(env_tool) = tool.provisioned() {
-        if let Some(value) = recipe_toolchain(files, env_tool) {
-            return Some(Declaration {
-                source: "recipe",
-                version: toolchain::exact_version(env_tool, &value),
-                value: value.trim().to_string(),
-            });
-        }
-        return toolchain::declared(env_tool, &env_files(files)).map(|d| Declaration {
-            source: d.source,
-            value: d.value,
-            version: d.version,
+    let env_tool = tool.provisioned()?;
+    if let Some(value) = recipe_toolchain(files, env_tool) {
+        return Some(Declaration {
+            source: "recipe",
+            version: toolchain::exact_version(env_tool, &value),
+            value: value.trim().to_string(),
         });
     }
-    let (source, value) = match tool {
-        VersionTool::Rust => rust_declaration(files)?,
-        _ => (
-            "python_version_file",
-            files.text(".python-version").and_then(version_file)?,
-        ),
-    };
-    Some(Declaration {
-        source,
-        version: exact_numeric(&value),
-        value,
+    toolchain::declared(env_tool, &env_files(files)).map(|d| Declaration {
+        source: d.source,
+        value: d.value,
+        version: d.version,
     })
 }
 
@@ -658,7 +617,9 @@ fn proposal(found: &Found, version: &str, files: &RepoFiles) -> Proposal {
             ),
         },
         VersionTool::Rust => {
-            if source == Some("rust_toolchain_file") {
+            if source == Some("recipe") {
+                recipe_manual(found.tool, version)
+            } else if source == Some("rust_toolchain_file") {
                 Proposal::file(
                     ProposalAction::ReplaceFile,
                     "rust-toolchain",
@@ -681,7 +642,13 @@ fn proposal(found: &Found, version: &str, files: &RepoFiles) -> Proposal {
                 )
             }
         }
-        VersionTool::Python => version_line(".python-version", version, files),
+        VersionTool::Python => {
+            if source == Some("recipe") {
+                recipe_manual(found.tool, version)
+            } else {
+                version_line(".python-version", version, files)
+            }
+        }
     }
 }
 

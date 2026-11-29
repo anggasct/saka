@@ -21,6 +21,9 @@ const INDEX_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const MARKER: &str = ".saka-toolchain.json";
 const HOST_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+pub const DEFAULT_UV_VERSION: &str = "0.7.12";
+pub const DEFAULT_UV_RELEASES_URL: &str = "https://github.com/astral-sh/uv/releases/download";
+pub const DEFAULT_RUSTUP_DIST_URL: &str = "https://static.rust-lang.org";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Platform {
@@ -50,6 +53,16 @@ impl Platform {
             self.arch
         }
     }
+
+    fn triple(self) -> Option<&'static str> {
+        match (self.os, self.arch) {
+            ("linux", "x64") => Some("x86_64-unknown-linux-gnu"),
+            ("linux", "arm64") => Some("aarch64-unknown-linux-gnu"),
+            ("darwin", "x64") => Some("x86_64-apple-darwin"),
+            ("darwin", "arm64") => Some("aarch64-apple-darwin"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -59,6 +72,8 @@ pub struct ToolchainConfig {
     pub go_dl_url: String,
     pub node_dist_url: String,
     pub npm_registry_url: String,
+    pub uv_releases_url: String,
+    pub rustup_dist_url: String,
     pub timeout: Duration,
     pub user_agent: String,
     pub platform: Option<Platform>,
@@ -105,6 +120,24 @@ struct NpmVersion {
 struct NpmDist {
     tarball: String,
     integrity: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RustManifest {
+    pkg: Option<BTreeMap<String, RustPkg>>,
+}
+
+#[derive(Deserialize)]
+struct RustPkg {
+    target: Option<BTreeMap<String, RustTarget>>,
+}
+
+#[derive(Deserialize)]
+struct RustTarget {
+    #[serde(default)]
+    available: bool,
+    url: Option<String>,
+    hash: Option<String>,
 }
 
 fn unavailable(tool: Tool, version: &str, cause: &str, detail: Option<String>) -> PortError {
@@ -247,6 +280,110 @@ fn write_shim(path: &Path, script: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
 }
 
+fn copy_tree_into(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "manifest.in" {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(&name);
+        let meta = std::fs::symlink_metadata(&from)?;
+        if meta.file_type().is_symlink() {
+            let target = std::fs::read_link(&from)?;
+            if to.symlink_metadata().is_ok() {
+                std::fs::remove_file(&to)?;
+            }
+            std::os::unix::fs::symlink(target, &to)?;
+        } else if meta.is_dir() {
+            copy_tree_into(&from, &to)?;
+        } else {
+            if to.symlink_metadata().is_ok() {
+                std::fs::remove_file(&to)?;
+            }
+            std::fs::rename(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+fn merge_rust_components(staged: &Path) -> Result<(), String> {
+    let manifest = staged.join("components");
+    if !manifest.is_file() || staged.join("bin").is_dir() {
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&manifest).map_err(|e| e.to_string())?;
+    for component in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let mut parts = Path::new(component).components();
+        let valid = matches!(
+            (parts.next(), parts.next()),
+            (Some(Component::Normal(_)), None)
+        );
+        if !valid {
+            return Err(format!("invalid rust component path: {component}"));
+        }
+        let dir = staged.join(component);
+        let is_real_dir = std::fs::symlink_metadata(&dir)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir());
+        if is_real_dir {
+            copy_tree_into(&dir, staged).map_err(|e| e.to_string())?;
+            std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn stage_uv_binaries(staged: &Path) -> Result<(), String> {
+    let bin = staged.join("bin");
+    if bin.join("uv").exists() || !staged.join("uv").is_file() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+    for name in ["uv", "uvx"] {
+        let src = staged.join(name);
+        if src.is_file() {
+            let dst = bin.join(name);
+            std::fs::rename(&src, &dst).map_err(|e| e.to_string())?;
+            std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn find_python_rel(installs: &Path) -> Option<PathBuf> {
+    for candidate in ["bin/python3", "bin/python"] {
+        if installs.join(candidate).exists() {
+            return Some(PathBuf::from(candidate));
+        }
+    }
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(installs)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    entries.sort();
+    for dir in entries {
+        for candidate in ["bin/python3", "bin/python"] {
+            let full = dir.join(candidate);
+            if full.exists()
+                && let Ok(rel) = full.strip_prefix(installs)
+            {
+                return Some(rel.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
+fn file_sha256(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    Ok(format!("sha256:{}", hex(&Sha256::digest(&bytes))))
+}
+
 impl ToolchainInstaller {
     pub fn new(cfg: ToolchainConfig) -> PortResult<ToolchainInstaller> {
         let http = reqwest::Client::builder()
@@ -285,7 +422,7 @@ impl ToolchainInstaller {
         locks.entry(key).or_default().clone()
     }
 
-    fn env(&self, tool: Tool) -> PortResult<BTreeMap<String, String>> {
+    fn env(&self, tool: Tool, version: &str) -> PortResult<BTreeMap<String, String>> {
         let caches = &self.cfg.caches;
         let pairs: Vec<(&str, PathBuf)> = match tool {
             Tool::Go => vec![
@@ -294,6 +431,15 @@ impl ToolchainInstaller {
             ],
             Tool::Pnpm => vec![("npm_config_store_dir", caches.join("pnpm-store"))],
             Tool::Node => Vec::new(),
+            Tool::Rust => vec![
+                ("RUSTUP_HOME", self.cfg.root.join("rustup")),
+                ("CARGO_HOME", caches.join("cargo")),
+            ],
+            Tool::Uv => vec![("UV_CACHE_DIR", caches.join("uv"))],
+            Tool::Python => vec![
+                ("UV_CACHE_DIR", caches.join("uv")),
+                ("PIP_CACHE_DIR", caches.join("pip")),
+            ],
         };
         let mut env = BTreeMap::new();
         for (name, dir) in pairs {
@@ -307,7 +453,12 @@ impl ToolchainInstaller {
             Tool::Pnpm => {
                 env.insert("COREPACK_ENABLE_DOWNLOAD_PROMPT".into(), "0".into());
             }
-            Tool::Node => {}
+            Tool::Rust => {
+                if let Some(triple) = self.cfg.platform.and_then(Platform::triple) {
+                    env.insert("RUSTUP_TOOLCHAIN".into(), format!("{version}-{triple}"));
+                }
+            }
+            Tool::Node | Tool::Uv | Tool::Python => {}
         }
         Ok(env)
     }
@@ -323,7 +474,7 @@ impl ToolchainInstaller {
             tool,
             version: version.to_string(),
             bin_dir: dir.join("bin").to_string_lossy().into_owned(),
-            env: self.env(tool)?,
+            env: self.env(tool, version)?,
             downloaded,
         })
     }
@@ -431,6 +582,67 @@ impl ToolchainInstaller {
                     checksum: Checksum::Sha512(digest),
                 })
             }
+            Tool::Uv => {
+                let triple = p
+                    .triple()
+                    .ok_or_else(|| unavailable(tool, version, "unsupported_platform", None))?;
+                let filename = format!("uv-{triple}.tar.gz");
+                let base = join(&self.cfg.uv_releases_url, version);
+                let sums = self
+                    .body(tool, version, &join(&base, &format!("{filename}.sha256")))
+                    .await?;
+                let sums = String::from_utf8_lossy(&sums);
+                let digest = sums
+                    .split_whitespace()
+                    .next()
+                    .and_then(unhex)
+                    .filter(|d| d.len() == 32)
+                    .ok_or_else(not_found)?;
+                Ok(Artifact {
+                    url: join(&base, &filename),
+                    checksum: Checksum::Sha256(digest),
+                })
+            }
+            Tool::Rust => {
+                let triple = p
+                    .triple()
+                    .ok_or_else(|| unavailable(tool, version, "unsupported_platform", None))?;
+                let manifest_url = join(
+                    &self.cfg.rustup_dist_url,
+                    &format!("dist/channel-rust-{version}.toml"),
+                );
+                let body = self.body(tool, version, &manifest_url).await?;
+                let text = std::str::from_utf8(&body).map_err(|e| {
+                    unavailable(tool, version, "download_failed", Some(e.to_string()))
+                })?;
+                let manifest: RustManifest = toml::from_str(text).map_err(|e| {
+                    unavailable(tool, version, "download_failed", Some(e.to_string()))
+                })?;
+                let target = manifest
+                    .pkg
+                    .and_then(|mut pkgs| pkgs.remove("rust"))
+                    .and_then(|pkg| pkg.target)
+                    .and_then(|mut targets| targets.remove(triple))
+                    .filter(|t| t.available)
+                    .ok_or_else(not_found)?;
+                let url = target.url.ok_or_else(not_found)?;
+                let digest = target
+                    .hash
+                    .as_deref()
+                    .and_then(unhex)
+                    .filter(|d| d.len() == 32)
+                    .ok_or_else(not_found)?;
+                let trusted =
+                    url.starts_with("https://") || url.starts_with(&self.cfg.rustup_dist_url);
+                if !trusted {
+                    return Err(unavailable(tool, version, "not_found", Some(url)));
+                }
+                Ok(Artifact {
+                    url,
+                    checksum: Checksum::Sha256(digest),
+                })
+            }
+            Tool::Python => Err(not_found()),
         }
     }
 
@@ -520,6 +732,10 @@ impl ToolchainInstaller {
                         .join(format!("{name}.cjs"));
                     write_shim(&bin.join(name), &script).map_err(|e| e.to_string())?;
                 }
+            } else if tool == Tool::Uv {
+                stage_uv_binaries(&staged)?;
+            } else if tool == Tool::Rust {
+                merge_rust_components(&staged)?;
             }
             std::fs::write(staged.join(MARKER), marker.to_string()).map_err(|e| e.to_string())?;
             make_read_only(&staged).map_err(|e| e.to_string())?;
@@ -541,6 +757,186 @@ impl ToolchainInstaller {
         let renamed = std::fs::rename(&out, dir);
         if renamed.is_err() {
             // The staged tree is read-only; the temp dir can only remove it once it is writable again.
+            make_dirs_writable(&out).best_effort("make the staged tree removable");
+        }
+        match renamed {
+            Ok(()) => {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555))
+                    .map_err(|e| io("install_toolchain", &e))?;
+                if tool == Tool::Rust {
+                    self.link_rustup_toolchain(version, p, dir)?;
+                }
+                Ok(())
+            }
+            Err(_) if dir.join(MARKER).exists() => Ok(()),
+            Err(e) => Err(io("install_toolchain", &e)),
+        }
+    }
+
+    fn link_rustup_toolchain(&self, version: &str, p: Platform, dir: &Path) -> PortResult<()> {
+        let Some(triple) = p.triple() else {
+            return Ok(());
+        };
+        let toolchains_dir = self.cfg.root.join("rustup").join("toolchains");
+        std::fs::create_dir_all(&toolchains_dir).map_err(|e| io("create_rustup_dir", &e))?;
+        let link = toolchains_dir.join(format!("{version}-{triple}"));
+        if link.symlink_metadata().is_ok() {
+            std::fs::remove_file(&link).map_err(|e| io("link_rustup_toolchain", &e))?;
+        }
+        std::os::unix::fs::symlink(dir, &link).map_err(|e| io("link_rustup_toolchain", &e))
+    }
+
+    fn installed_uv_bin(&self, p: Platform) -> Option<PathBuf> {
+        let suffix = format!("-{}-{}", p.os, p.arch);
+        let mut matches: Vec<PathBuf> = std::fs::read_dir(self.cfg.root.join(Tool::Uv.as_str()))
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|dir| {
+                dir.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(&suffix))
+                    && dir.join(MARKER).exists()
+                    && dir.join("bin").join("uv").is_file()
+            })
+            .collect();
+        matches.sort();
+        matches.pop().map(|dir| dir.join("bin").join("uv"))
+    }
+
+    async fn ensure_archive_tool(
+        &self,
+        tool: Tool,
+        version: &str,
+        p: Platform,
+    ) -> PortResult<ToolchainUse> {
+        let Some(dir) = self.install_dir(tool, version) else {
+            return Err(unavailable(tool, version, "unsupported_platform", None));
+        };
+        let lock = self.lock(dir.to_string_lossy().into_owned());
+        let _held = lock.lock().await;
+        if dir.join(MARKER).exists() {
+            return self.used(tool, version, &dir, false);
+        }
+        self.fetch(tool, version, p, &dir).await?;
+        self.used(tool, version, &dir, true)
+    }
+
+    async fn fetch_python(&self, version: &str, p: Platform, dir: &Path) -> PortResult<()> {
+        let uv_bin = match self.installed_uv_bin(p) {
+            Some(bin) => bin,
+            None => {
+                let installed = self
+                    .ensure_archive_tool(Tool::Uv, DEFAULT_UV_VERSION, p)
+                    .await?;
+                PathBuf::from(installed.bin_dir).join("uv")
+            }
+        };
+        let uv_bin_dir = uv_bin
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("/usr/bin"));
+        let staging = self.cfg.root.join(".tmp");
+        std::fs::create_dir_all(&staging).map_err(|e| io("create_toolchain_dir", &e))?;
+        let tmp = tempfile::Builder::new()
+            .prefix(&format!("python-{version}-"))
+            .tempdir_in(&staging)
+            .map_err(|e| io("create_toolchain_dir", &e))?;
+        let out = tmp.path().join("out");
+        let installs = out.join("installs");
+        let home = tmp.path().join("home");
+        let tmp_dir = tmp.path().join("tmp");
+        let uv_cache = self.cfg.caches.join("uv");
+        for path in [&installs, &home, &tmp_dir, &uv_cache] {
+            std::fs::create_dir_all(path).map_err(|e| io("create_toolchain_dir", &e))?;
+        }
+        let mut command = tokio::process::Command::new(&uv_bin);
+        command
+            .args(["python", "install", version, "--install-dir"])
+            .arg(&installs)
+            .env_clear()
+            .env("UV_CACHE_DIR", &uv_cache)
+            .env("UV_PYTHON_INSTALL_DIR", &installs)
+            .env("UV_PYTHON_PREFERENCE", "only-managed")
+            .env("UV_NO_PROGRESS", "1")
+            .env("HOME", &home)
+            .env("TMPDIR", &tmp_dir)
+            .env(
+                "PATH",
+                format!("{}:/usr/local/bin:/usr/bin:/bin", uv_bin_dir.display()),
+            )
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(self.cfg.timeout, command.output())
+            .await
+            .map_err(|_| {
+                unavailable(
+                    Tool::Python,
+                    version,
+                    "download_failed",
+                    Some("uv python install timed out".into()),
+                )
+            })?
+            .map_err(|e| {
+                unavailable(
+                    Tool::Python,
+                    version,
+                    "download_failed",
+                    Some(e.to_string()),
+                )
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let cause = if stderr.to_ascii_lowercase().contains("no download found")
+                || stderr.to_ascii_lowercase().contains("not found")
+            {
+                "not_found"
+            } else {
+                "download_failed"
+            };
+            return Err(unavailable(
+                Tool::Python,
+                version,
+                cause,
+                (!stderr.is_empty()).then_some(stderr),
+            ));
+        }
+        let staged = out.clone();
+        let ver = version.to_string();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let installs = staged.join("installs");
+            let rel = find_python_rel(&installs)
+                .ok_or_else(|| "python3 binary missing after uv install".to_string())?;
+            let bin = staged.join("bin");
+            std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+            let target = PathBuf::from("..").join("installs").join(&rel);
+            for name in ["python3", "python"] {
+                let link = bin.join(name);
+                if link.symlink_metadata().is_ok() {
+                    std::fs::remove_file(&link).map_err(|e| e.to_string())?;
+                }
+                std::os::unix::fs::symlink(&target, &link).map_err(|e| e.to_string())?;
+            }
+            let digest = file_sha256(&installs.join(&rel))?;
+            let marker = json!({ "tool": Tool::Python, "version": ver, "digest": digest });
+            std::fs::write(staged.join(MARKER), marker.to_string()).map_err(|e| e.to_string())?;
+            make_read_only(&staged).map_err(|e| e.to_string())?;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| {
+            PortError::retryable(
+                "env_io_failed",
+                json!({ "op": "unpack_toolchain", "error": e.to_string() }),
+            )
+        })?
+        .map_err(|e| unavailable(Tool::Python, version, "archive_invalid", Some(e)))?;
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| io("create_toolchain_dir", &e))?;
+        }
+        let renamed = std::fs::rename(&out, dir);
+        if renamed.is_err() {
             make_dirs_writable(&out).best_effort("make the staged tree removable");
         }
         match renamed {
@@ -575,13 +971,16 @@ impl Toolchains for ToolchainInstaller {
         let (Some(p), Some(dir)) = (self.cfg.platform, self.install_dir(tool, version)) else {
             return Err(unavailable(tool, version, "unsupported_platform", None));
         };
-        let lock = self.lock(dir.to_string_lossy().into_owned());
-        let _held = lock.lock().await;
-        if dir.join(MARKER).exists() {
-            return self.used(tool, version, &dir, false);
+        if tool == Tool::Python {
+            let lock = self.lock(dir.to_string_lossy().into_owned());
+            let _held = lock.lock().await;
+            if dir.join(MARKER).exists() {
+                return self.used(tool, version, &dir, false);
+            }
+            self.fetch_python(version, p, &dir).await?;
+            return self.used(tool, version, &dir, true);
         }
-        self.fetch(tool, version, p, &dir).await?;
-        self.used(tool, version, &dir, true)
+        self.ensure_archive_tool(tool, version, p).await
     }
 
     async fn host_version(&self, tool: HostTool) -> PortResult<Option<String>> {

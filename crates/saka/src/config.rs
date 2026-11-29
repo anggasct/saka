@@ -159,6 +159,10 @@ pub struct Toolchain {
     pub node_dist_url: String,
     #[serde(default = "npm_registry_url")]
     pub npm_registry_url: String,
+    #[serde(default = "uv_releases_url")]
+    pub uv_releases_url: String,
+    #[serde(default = "rustup_dist_url")]
+    pub rustup_dist_url: String,
     #[serde(default = "six_hundred")]
     pub download_timeout_secs: u64,
 }
@@ -169,6 +173,8 @@ impl Default for Toolchain {
             go_dl_url: go_dl_url(),
             node_dist_url: node_dist_url(),
             npm_registry_url: npm_registry_url(),
+            uv_releases_url: uv_releases_url(),
+            rustup_dist_url: rustup_dist_url(),
             download_timeout_secs: six_hundred(),
         }
     }
@@ -182,6 +188,12 @@ fn node_dist_url() -> String {
 }
 fn npm_registry_url() -> String {
     "https://registry.npmjs.org".into()
+}
+fn uv_releases_url() -> String {
+    saka_env::DEFAULT_UV_RELEASES_URL.into()
+}
+fn rustup_dist_url() -> String {
+    saka_env::DEFAULT_RUSTUP_DIST_URL.into()
 }
 
 pub(crate) fn url_ok(raw: &str) -> bool {
@@ -205,6 +217,10 @@ pub struct Env {
     pub ports_per_env: u16,
     #[serde(default = "fifteen_minutes")]
     pub setup_timeout_minutes: u32,
+    #[serde(default = "default_warm_pool_per_repo")]
+    pub warm_pool_per_repo: usize,
+    #[serde(default = "default_warm_pool_min_free_gb")]
+    pub warm_pool_min_free_gb: u64,
     #[serde(default)]
     pub limits: Limits,
 }
@@ -215,6 +231,8 @@ impl Default for Env {
             port_range: port_range(),
             ports_per_env: ten_u16(),
             setup_timeout_minutes: fifteen_minutes(),
+            warm_pool_per_repo: default_warm_pool_per_repo(),
+            warm_pool_min_free_gb: default_warm_pool_min_free_gb(),
             limits: Limits::default(),
         }
     }
@@ -228,6 +246,12 @@ fn ten_u16() -> u16 {
 }
 fn fifteen_minutes() -> u32 {
     15
+}
+fn default_warm_pool_per_repo() -> usize {
+    saka_env::DEFAULT_WARM_POOL_PER_REPO
+}
+fn default_warm_pool_min_free_gb() -> u64 {
+    saka_env::DEFAULT_WARM_POOL_MIN_FREE_GB
 }
 
 impl Env {
@@ -1232,11 +1256,25 @@ impl Config {
                 "env.setup_timeout_minutes must be 1..=240",
             ));
         }
+        if e.warm_pool_per_repo > 8 {
+            return Err(err(
+                "config_invalid",
+                "env.warm_pool_per_repo must be 0..=8",
+            ));
+        }
+        if !(1..=500).contains(&e.warm_pool_min_free_gb) {
+            return Err(err(
+                "config_invalid",
+                "env.warm_pool_min_free_gb must be 1..=500",
+            ));
+        }
         let t = &self.toolchain;
         for (name, value) in [
             ("toolchain.go_dl_url", &t.go_dl_url),
             ("toolchain.node_dist_url", &t.node_dist_url),
             ("toolchain.npm_registry_url", &t.npm_registry_url),
+            ("toolchain.uv_releases_url", &t.uv_releases_url),
+            ("toolchain.rustup_dist_url", &t.rustup_dist_url),
         ] {
             if !url_ok(value) {
                 return Err(err(
@@ -1575,6 +1613,9 @@ mod tests {
             "[env]\nports_per_env = 0\n",
             "[env]\nports_per_env = 101\n",
             "[env]\nsetup_timeout_minutes = 0\n",
+            "[env]\nwarm_pool_per_repo = 9\n",
+            "[env]\nwarm_pool_min_free_gb = 0\n",
+            "[env]\nwarm_pool_min_free_gb = 501\n",
         ] {
             assert_eq!(
                 Config::parse(bad).unwrap_err().code,
@@ -1582,6 +1623,50 @@ mod tests {
                 "{bad}"
             );
         }
+        assert_eq!(
+            (cfg.env.warm_pool_per_repo, cfg.env.warm_pool_min_free_gb),
+            (2, 5)
+        );
+        let disabled =
+            Config::parse("[env]\nwarm_pool_per_repo = 0\nwarm_pool_min_free_gb = 1\n").unwrap();
+        assert_eq!(
+            (
+                disabled.env.warm_pool_per_repo,
+                disabled.env.warm_pool_min_free_gb
+            ),
+            (0, 1)
+        );
+        let max_pool =
+            Config::parse("[env]\nwarm_pool_per_repo = 8\nwarm_pool_min_free_gb = 500\n").unwrap();
+        assert_eq!(
+            (
+                max_pool.env.warm_pool_per_repo,
+                max_pool.env.warm_pool_min_free_gb
+            ),
+            (8, 500)
+        );
+        for bad_url in [
+            "[toolchain]\nuv_releases_url = \"http://example.com/uv\"\n",
+            "[toolchain]\nrustup_dist_url = \"http://example.com/rustup\"\n",
+        ] {
+            assert_eq!(
+                Config::parse(bad_url).unwrap_err().code,
+                "config_invalid_url",
+                "{bad_url}"
+            );
+        }
+        let local_mirrors = Config::parse(
+            "[toolchain]\nuv_releases_url = \"http://127.0.0.1:8080/uv\"\nrustup_dist_url = \"http://localhost:8081/rustup\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            local_mirrors.toolchain.uv_releases_url,
+            "http://127.0.0.1:8080/uv"
+        );
+        assert_eq!(
+            local_mirrors.toolchain.rustup_dist_url,
+            "http://localhost:8081/rustup"
+        );
     }
 
     #[test]

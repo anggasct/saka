@@ -134,6 +134,7 @@ async fn an_architect_environment_holds_the_docs_worktree_and_a_read_only_checko
                 logs_dir: root.join("data/logs/environments"),
                 path: vec!["/usr/bin".into(), "/bin".into()],
             },
+            warm_pool: Default::default(),
         },
         Arc::new(remotes),
     );

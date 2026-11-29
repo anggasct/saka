@@ -16,6 +16,8 @@ fn index(server: &MockServer) -> HttpReleaseIndex {
         go_dl_url: format!("{}/dl/", server.uri()),
         node_dist_url: format!("{}/dist", server.uri()),
         npm_registry_url: format!("{}/npm", server.uri()),
+        uv_releases_url: format!("{}/uv", server.uri()),
+        rustup_dist_url: format!("{}/rustup", server.uri()),
         user_agent: "saka-test".into(),
     })
     .unwrap()
@@ -132,6 +134,8 @@ async fn an_unreachable_mirror_is_named_without_its_credentials() {
         go_dl_url: format!("{base}/go?token=s3cr3t"),
         node_dist_url: format!("{base}/dist"),
         npm_registry_url: format!("{base}/npm"),
+        uv_releases_url: format!("{base}/uv"),
+        rustup_dist_url: format!("{base}/rustup"),
         user_agent: "saka-test".into(),
     })
     .unwrap();
@@ -154,4 +158,45 @@ async fn a_malformed_index_is_unavailable() {
         .await;
     let error = index(&server).releases(Tool::Pnpm).await.unwrap_err();
     assert_eq!(error.code, "release_index_unavailable");
+}
+
+#[tokio::test]
+async fn rust_and_uv_release_sources_parse_and_cache() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/rustup/dist/channel-rust-stable.toml"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("[pkg.rust]\nversion = \"1.99.1 (abc1234 2026-09-01)\"\n"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let sum_path = format!(
+        "/uv/{}/uv-x86_64-unknown-linux-gnu.tar.gz.sha256",
+        saka_env::DEFAULT_UV_VERSION
+    );
+    Mock::given(method("GET"))
+        .and(path(sum_path))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+            "{}  uv-x86_64-unknown-linux-gnu.tar.gz\n",
+            "a".repeat(64)
+        )))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let idx = index(&server);
+    assert_eq!(
+        idx.releases(Tool::Rust).await.unwrap(),
+        [release("1.99.1", None)]
+    );
+    assert_eq!(
+        idx.releases(Tool::Rust).await.unwrap(),
+        [release("1.99.1", None)]
+    );
+    assert_eq!(
+        idx.releases(Tool::Uv).await.unwrap(),
+        [release(saka_env::DEFAULT_UV_VERSION, None)]
+    );
+    assert!(idx.releases(Tool::Python).await.unwrap().is_empty());
 }

@@ -109,12 +109,16 @@ model = ""                         # empty = agent.model
 port_range = "41000-48999"         # inclusive, 1024..=65535; must hold ports_per_env x scheduler.max_active_tasks ports
 ports_per_env = 10                 # 1..=100; block size per environment; a recipe may ask for fewer
 setup_timeout_minutes = 15         # 1..=240; per setup or teardown command
+warm_pool_per_repo = 2             # 0..=8; recycled worktrees kept per repo (0 = always fresh)
+warm_pool_min_free_gb = 5          # 1..=500; minimum free disk GiB required to park warm worktrees
 limits = { memory_max = "4G", cpu_quota = "200%", tasks_max = 512 }   # cgroup of each recipe command
 
-[toolchain]                        # Go, Node, and pnpm versions a repo declares are installed from these
+[toolchain]                        # Go, Node, pnpm, Rust, Python, and uv versions a repo declares are installed from these
 go_dl_url = "https://go.dev/dl"    # https, or http on a loopback host (a local mirror)
 node_dist_url = "https://nodejs.org/dist"
 npm_registry_url = "https://registry.npmjs.org"
+uv_releases_url = "https://github.com/astral-sh/uv/releases/download"
+rustup_dist_url = "https://static.rust-lang.org"
 download_timeout_secs = 600        # 30..=3600; per download
 
 # Project secrets (`saka secret set`) are sealed with XChaCha20-Poly1305 under a 32-byte key in

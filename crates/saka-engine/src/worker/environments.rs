@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use saka_core::ids::{EnvironmentId, StageRunId};
 use saka_core::model::{DocsCheckout, Environment, EnvironmentSetup, Task, ToolchainUse};
 use saka_core::task::TaskInput;
-use saka_core::vocab::{BlockerCode, DocsMode, EnvironmentState, WorkItemOrigin};
+use saka_core::vocab::{BlockerCode, DocsMode, EnvironmentState, Tool, WorkItemOrigin};
 use saka_ports::{
     Checkout, EnvRef, PortError, PrepareRequest, RecipeCommand, RecipePhase, RepoRef,
 };
@@ -35,6 +36,7 @@ impl Engine {
             vars: self.env_vars(
                 task,
                 env.id,
+                &env.worktree_path,
                 env.port_start,
                 &recipe,
                 &env.toolchains,
@@ -61,10 +63,15 @@ impl Engine {
         Ok(env_ref)
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "env_vars gathers all task environment inputs in one place"
+    )]
     pub(super) fn env_vars(
         &self,
         task: &Task,
         environment_id: EnvironmentId,
+        worktree_path: &str,
         port_start: Option<u16>,
         recipe: &Recipe,
         toolchains: &[ToolchainUse],
@@ -73,6 +80,15 @@ impl Engine {
         let mut vars = recipe.env.clone();
         for t in toolchains {
             vars.extend(t.env.clone());
+        }
+        if toolchains.iter().any(|t| t.tool == Tool::Rust) {
+            vars.insert(
+                "CARGO_TARGET_DIR".into(),
+                Path::new(worktree_path)
+                    .join("target")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
         }
         if let Some(docs) = docs {
             vars.insert("SAKA_DOCS_DIR".into(), docs.path.clone());
@@ -337,6 +353,7 @@ impl Engine {
         env.vars = self.env_vars(
             task,
             environment_id,
+            &prepared.worktree_path,
             Some(port_start),
             &recipe,
             &toolchains,
