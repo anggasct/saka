@@ -311,7 +311,7 @@ fn post_approval_decision_returns_to_in_progress_and_inbox_answer_posts_confirma
     assert_eq!(stored_mirror.reply_signal_id, None);
     assert_eq!(
         stored_mirror.reply_actor.as_deref(),
-        Some(saka_engine::OPERATOR)
+        Some(cause.actor.as_str())
     );
 
     assert!(sim.run_until(STEPS, |s| {
